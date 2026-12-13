@@ -6,7 +6,8 @@ Shows what a change did to Cargo.lock, and fails on the parts that need a person
 
 - `src/diff.rs`: parses lockfiles and compares them. No git.
 - `src/stale.rs`: finds where a second workspace's lockfile is out of step with the first.
-- `src/main.rs`: arguments; reads a lockfile from a commit with `git show`.
+- `src/main.rs`: arguments; finds the merge base and reads lockfiles from commits with git, in two
+  processes side by side, since starting git is most of the run time.
 
 It reports only what the change did. A problem that was there before isn't this change's fault, and belongs to a
 check that runs on main. Don't grow into cargo-deny: no advisories, licenses or network.
