@@ -40,6 +40,9 @@ struct Cli {
     /// Report this kind of finding as a warning, which doesn't fail (repeatable).
     #[arg(long, value_name = "KIND")]
     warn: Vec<Kind>,
+    /// Print findings, and the reason for exit 2, as GitHub workflow commands, which show on the pull request.
+    #[arg(long)]
+    github: bool,
 }
 
 #[derive(Subcommand)]
@@ -52,14 +55,23 @@ enum Sub {
         /// The first workspace's lockfile.
         #[arg(long)]
         with: PathBuf,
+        /// Print findings, and the reason for exit 2, as GitHub workflow commands.
+        #[arg(long)]
+        github: bool,
     },
 }
 
 fn main() -> ExitCode {
-    match run(&Cli::parse()) {
+    let cli = Cli::parse();
+    match run(&cli) {
         Ok(code) => code,
         Err(e) => {
-            eprintln!("lock-rules: {e:#}");
+            let reason = harmless(&format!("{e:#}"));
+            if cli.github || matches!(cli.command, Some(Sub::Stale { github: true, .. })) {
+                eprintln!("::error title=lock-rules::{}", escape(&reason, false));
+            } else {
+                eprintln!("lock-rules: {reason}");
+            }
             ExitCode::from(2)
         }
     }
@@ -67,12 +79,12 @@ fn main() -> ExitCode {
 
 fn run(cli: &Cli) -> anyhow::Result<ExitCode> {
     match &cli.command {
-        Some(Sub::Stale { lock, with }) => check_stale(lock, with),
+        Some(Sub::Stale { lock, with, github }) => check_stale(lock, with, *github),
         None => check_change(cli),
     }
 }
 
-fn check_stale(lock: &Path, with: &Path) -> anyhow::Result<ExitCode> {
+fn check_stale(lock: &Path, with: &Path, github: bool) -> anyhow::Result<ExitCode> {
     let read = |path: &Path| -> anyhow::Result<Lock> {
         let text = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
         Lock::parse(&text).with_context(|| format!("{}", path.display()))
@@ -82,7 +94,7 @@ fn check_stale(lock: &Path, with: &Path) -> anyhow::Result<ExitCode> {
     let (shared, problems) =
         stale(&here, &there, &with.display().to_string()).with_context(|| format!("{} and {}", lock.display(), with.display()))?;
     for line in &problems {
-        println!("{line}");
+        println!("{}", if github { command(line, lock) } else { line.clone() });
     }
     eprintln!("lock-rules: {shared} shared crate(s), {} problem(s)", problems.len());
     Ok(if problems.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) })
@@ -99,12 +111,36 @@ fn check_change(cli: &Cli) -> anyhow::Result<ExitCode> {
     let old = Lock::parse(&old).with_context(split)?;
     let new = Lock::parse(&new).with_context(|| format!("{}", cli.lock.display()))?;
     let report = compare(&old, &new, &cli.allow_duplicate, &cli.warn).with_context(|| format!("{}", cli.lock.display()))?;
-    for line in report.changes.iter().chain(&report.warnings).chain(&report.problems) {
+    for line in &report.changes {
         println!("{line}");
+    }
+    for line in report.warnings.iter().chain(&report.problems) {
+        println!("{}", if cli.github { command(line, &cli.lock) } else { line.clone() });
     }
     let warnings = if report.warnings.is_empty() { String::new() } else { format!(", {} warning(s)", report.warnings.len()) };
     eprintln!("lock-rules: {} change(s), {} problem(s){warnings}", report.changes.len(), report.problems.len());
     Ok(if report.problems.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) })
+}
+
+/// A finding, which starts with `? ` or `! `, as a workflow command: a warning or an error on `lock`.
+fn command(line: &str, lock: &Path) -> String {
+    let (level, text) = match line.strip_prefix("? ") {
+        Some(text) => ("warning", text),
+        None => ("error", line.strip_prefix("! ").unwrap_or(line)),
+    };
+    format!("::{level} file={},title=lock-rules::{}", escape(&lock.display().to_string(), true), escape(text, false))
+}
+
+/// An error can quote a broken lockfile: without what a terminal or GitHub would obey, which is `##[command]` anywhere.
+fn harmless(reason: &str) -> String {
+    let plain = |c: char| if c.is_control() && c != '\n' { c.escape_default().to_string() } else { c.to_string() };
+    reason.chars().map(plain).collect::<String>().replace("##[", "## [")
+}
+
+/// GitHub's escapes, the percent first; a property also holds no `:` or `,`.
+fn escape(text: &str, property: bool) -> String {
+    let text = text.replace('%', "%25").replace('\r', "%0D").replace('\n', "%0A");
+    if property { text.replace(':', "%3A").replace(',', "%2C") } else { text }
 }
 
 /// The commit where `base` and the new side split. Without `head`, the new side is the file on disk, which during a merge
@@ -146,4 +182,31 @@ fn git(args: &[&str]) -> anyhow::Result<Output> {
 fn said(out: &Output) -> anyhow::Result<String> {
     ensure!(out.status.success(), "git: {}", String::from_utf8_lossy(&out.stderr).trim());
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_warning_and_an_error_become_commands() {
+        let lock = Path::new("Cargo.lock");
+        assert_eq!(
+            command("? a: now compiled in 2 versions", lock),
+            "::warning file=Cargo.lock,title=lock-rules::a: now compiled in 2 versions"
+        );
+        assert_eq!(command("! a 1.0.0: bad", lock), "::error file=Cargo.lock,title=lock-rules::a 1.0.0: bad");
+    }
+
+    #[test]
+    fn an_error_holds_nothing_to_obey() {
+        assert_eq!(harmless("a\n1 | \u{1b}[0m\r::error::x ###[error]é"), "a\n1 | \\u{1b}[0m\\r::error::x ### [error]é");
+    }
+
+    #[test]
+    fn escapes_the_text_and_the_file() {
+        let line = command("! 100% a\r\nb: c,d", Path::new("x:y,z%\n/Cargo.lock"));
+        assert_eq!(line, "::error file=x%3Ay%2Cz%25%0A/Cargo.lock,title=lock-rules::100%25 a%0D%0Ab: c,d");
+        assert_eq!(command("! %0A", Path::new("l")), "::error file=l,title=lock-rules::%250A", "a percent isn't escaped twice");
+    }
 }
