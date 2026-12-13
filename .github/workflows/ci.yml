@@ -45,9 +45,19 @@ jobs:
       # release's own tag pins none: kaeawc/ci-setup#5.
       - uses: kaeawc/ci-setup@b4eaa891241a77940739a1e4585c0252018c8d7a
         id: setup
+        continue-on-error: true
         with:
           sha: ${{ inputs.ref }}
           fetch-depth: 2 # a pull request's merge commit and its base
+      # Caches only save time. When they can't be had, do without: the same code and toolchain, only slower.
+      - if: steps.setup.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+          fetch-depth: 2
+      - if: steps.setup.outcome == 'failure'
+        run: rustup show active-toolchain || rustup toolchain install
       - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:
           tool: cargo-nextest@0.9.152
