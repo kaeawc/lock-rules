@@ -251,10 +251,35 @@ fn says_which_side_has_no_lockfile() {
     git(&root, &["commit", "-q", "-m", "another lockfile"]);
     git(&root, &["rm", "-q", "old.lock"]);
     git(&root, &["commit", "-q", "-m", "and without it"]);
-    for (args, at_base) in [(["--base", "HEAD~2", "--head", "HEAD^"], true), (["--base", "HEAD^", "--head", "HEAD"], false)] {
-        let (code, _, err) = lock_rules(&root, &[&args[..], &["--lock", "old.lock"]].concat());
-        assert!(code == Some(2) && err.contains("old.lock") && err.contains("the merge base") == at_base, "{args:?}: {err}");
-    }
+    let run = |args: &[&str], lock: &str| lock_rules(&root, &[args, &["--lock", lock]].concat());
+    let (code, _, err) = run(&["--base", "HEAD^", "--head", "HEAD"], "old.lock");
+    assert!(code == Some(2) && err.contains("git has no file") && err.contains("old.lock"), "{err}");
+
+    // One that the change adds is all new; a name that neither side has is a mistake.
+    let added = run(&["--base", "HEAD~2", "--head", "HEAD^"], "old.lock");
+    assert_eq!(added, (Some(0), "+ a 1.0.0\n".into(), "lock-rules: 1 change(s), 0 problem(s)\n".into()));
+    assert_eq!(run(&["--base", "HEAD~2", "--head", "HEAD^"], "typo.lock").0, Some(2));
+    assert_eq!(run(&[], "typo.lock").0, Some(2));
+    std::fs::create_dir(root.join("folder")).expect("mkdir");
+    std::fs::rename(root.join("Cargo.lock"), root.join("folder/Cargo.lock")).expect("move");
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "moved"]);
+    std::fs::remove_dir_all(root.join("folder")).expect("remove");
+    std::fs::copy(root.join(".git/HEAD"), root.join("folder")).expect("write");
+    let (code, _, err) = run(&[], "folder");
+    assert!(code == Some(2) && err.contains("folder"), "a directory isn't a lockfile: {err}");
+}
+
+#[test]
+fn a_lockfile_git_lacks_the_content_of_is_no_new_one() {
+    let root = repo("lacking", &["a"]);
+    commit(&root, &["a", "b"], "two");
+    let blob = Command::new("git").args(["rev-parse", "HEAD^:Cargo.lock"]).current_dir(&root).output().expect("git").stdout;
+    let blob = String::from_utf8(blob).expect("text");
+    let (dir, file) = blob.trim().split_at(2);
+    std::fs::remove_file(root.join(".git/objects").join(dir).join(file)).expect("remove");
+    let (code, out, err) = lock_rules(&root, &["--base", "HEAD^"]);
+    assert!(code == Some(2) && out.is_empty() && err.contains("git has no file") && err.contains("the merge base"), "{out}{err}");
 }
 
 #[test]
