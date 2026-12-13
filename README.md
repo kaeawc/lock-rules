@@ -27,7 +27,7 @@ Linux (static, x86-64 and ARM) and macOS (Apple silicon), each with a `.sha256`.
 lock-rules                                    # the file on disk against HEAD
 lock-rules --base origin/main                 # ... against another commit
 lock-rules --base v1.0.0 --head v1.1.0        # two commits
-lock-rules --lock desktop/Cargo.lock          # another lockfile
+lock-rules --lock Cargo.lock --lock desktop/Cargo.lock   # several lockfiles
 lock-rules --allow-duplicate syn              # accept a second version of one crate
 lock-rules --warn duplicate --warn source     # report those two as warnings, which don't fail
 lock-rules --github                           # findings as GitHub annotations
@@ -38,6 +38,9 @@ lock-rules stale --lock desktop/Cargo.lock --with Cargo.lock   # a second worksp
 `main` isn't blamed for what `main` changed since. A new side that is already part of the base has 0 changes, so swapping
 the two reports nothing. In a shallow clone the base has to be an ancestor of the new side, as `HEAD^` is on a pull
 request's merge commit with `fetch-depth: 2`; anything else needs the full history.
+
+With several `--lock`, each is checked even if another one fails. The changes of each come after a line with its path, and
+its summary names it. The highest exit code counts.
 
 Use `--warn` where cargo-deny decides duplicates and sources by its own list of exceptions: the change is still shown,
 and the verdict is left to cargo-deny. A changed checksum can't be a warning, and neither can anything `stale` finds.

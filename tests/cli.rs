@@ -441,3 +441,43 @@ fn github_has_no_old_style_command_to_obey() {
         }
     }
 }
+
+#[test]
+fn checks_every_lockfile_it_is_given() {
+    let root = repo("several", &["a"]);
+    let write = |dir: &str, crates: &[&str]| {
+        std::fs::create_dir_all(root.join(dir)).expect("mkdir");
+        let package = |c: &&str| format!("[[package]]\nname = \"a\"\nversion = \"{c}\"\n");
+        std::fs::write(root.join(dir).join("Cargo.lock"), format!("version = 4\n{}", crates.iter().map(package).collect::<String>()))
+            .expect("write");
+    };
+    for dir in ["one", "same", "two"] {
+        write(dir, &["1.0.0"]);
+    }
+    // A directory's content isn't a lockfile, and what follows it still is.
+    write("folder/Cargo.lock", &["1.0.0"]);
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "several"]);
+    write("one", &["1.0.0", "2.0.0"]);
+    write("two", &["3.0.0"]);
+
+    let [one, same, two] = ["one/Cargo.lock", "same/Cargo.lock", "two/Cargo.lock"];
+    let all = ["--lock", one, "--lock", same, "--lock", two];
+    let out = "one/Cargo.lock:\n+ a 2.0.0\n! a: now compiled in 2 versions, 1.0.0 and 2.0.0\ntwo/Cargo.lock:\n~ a 1.0.0 -> 3.0.0\n";
+    let err = "lock-rules: one/Cargo.lock: 1 change(s), 1 problem(s)\nlock-rules: same/Cargo.lock: 0 change(s), 0 problem(s)\n\
+               lock-rules: two/Cargo.lock: 1 change(s), 0 problem(s)\n";
+    assert_eq!(lock_rules(&root, &all), (Some(1), out.into(), err.into()));
+    assert_eq!(lock_rules(&root, &[&all[2..], &["--warn", "duplicate"]].concat()).0, Some(0));
+    let (_, github, _) = lock_rules(&root, &[&all[..], &["--github"]].concat());
+    assert!(github.contains("::error file=one/Cargo.lock,title=lock-rules::a: now compiled"), "{github}");
+
+    git(&root, &["commit", "-qam", "changed"]);
+    assert_eq!(lock_rules(&root, &[&all[..], &["--base", "HEAD^", "--head", "HEAD"]].concat()), (Some(1), out.into(), err.into()));
+    // One that can't be compared doesn't hide the others.
+    for lost in ["missing.lock", "folder/Cargo.lock"] {
+        let (code, out, err) = lock_rules(&root, &["--base", "HEAD^", "--head", "HEAD", "--lock", lost, "--lock", two, "--lock", one]);
+        assert_eq!(code, Some(2));
+        assert!(out.starts_with("two/Cargo.lock:\n~ a 1.0.0 -> 3.0.0\none/Cargo.lock:\n"), "{out}");
+        assert!(err.contains(&format!(":./{lost}\n")) && err.lines().count() == 3, "{err}");
+    }
+}
