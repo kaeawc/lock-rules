@@ -55,11 +55,17 @@ pub(crate) fn readable<'a>(lines: impl IntoIterator<Item = &'a String>) -> Resul
 impl Lock {
     /// Reads the text of a lockfile, version 3 or 4.
     ///
+    /// Fails if there is a `{` anywhere. Cargo never writes one, and nested inline tables of 12 KB can overflow the stack of a
+    /// 2 MB thread, which ends the process.
+    ///
     /// Fails if a package's name or version is longer than 128 bytes: a finding repeats names, and real ones are far shorter.
     ///
     /// Fails if a package's name, version or source holds a control character or `##[`, which could forge output wherever it
     /// is printed. Other text passes, so see the [crate's page](crate) before printing a name.
     pub fn parse(text: &str) -> Result<Self, Error> {
+        if text.contains('{') {
+            return Err(Error("the lockfile holds a `{`, which cargo never writes".into()));
+        }
         let file: File = toml::from_str(text).map_err(|e| Error(e.to_string()))?;
         // Versions 1 and 2 keep checksums elsewhere, so a changed one would go unseen.
         if !matches!(file.version, 3 | 4) {
@@ -391,6 +397,22 @@ mod tests {
         assert_eq!(report.changes, ["~ a 1.0.0 -> 1.0.1", "~ app 0.1.0 -> 0.2.0", "- b 1.0.0", "+ c 1.0.0"]);
         assert_eq!(report.problems, [""; 0]);
         assert_eq!(compare(&old, &old, &[], &[]).unwrap(), Report::default());
+    }
+
+    #[test]
+    fn deeply_nested_text_does_not_end_the_process() {
+        let many = |key: &str| vec![key; 79].join(".");
+        let arrays = format!("{}{}", "[".repeat(79), "]".repeat(79));
+        let tables = format!("{}1{}", format!("{{{} = ", many("a")).repeat(79), "}".repeat(79));
+        let judge = |text: String| {
+            // A thread's usual size. An overflow would end the whole test process.
+            let parse = move || Lock::parse(&text).map(|_| ()).map_err(|e| e.to_string());
+            std::thread::Builder::new().stack_size(2 << 20).spawn(parse).unwrap().join().unwrap()
+        };
+        assert_eq!(judge(format!("version = 4\nx = {tables}\n")).unwrap_err(), "the lockfile holds a `{`, which cargo never writes");
+        // As deep as the parser lets it get without one.
+        assert_eq!(judge(format!("version = 4\n[[{}]]\n{} = {arrays}\n", many("a"), many("b"))), Ok(()));
+        assert!(judge(format!("version = 4\nx = {}", "[".repeat(100_000))).unwrap_err().contains("recursion"));
     }
 
     #[test]
