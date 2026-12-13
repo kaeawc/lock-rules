@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{bail, ensure};
+use clap::ValueEnum;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -136,13 +137,34 @@ fn origin(source: &str) -> &str {
     source.split(['?', '#']).next().unwrap_or(source)
 }
 
+/// A finding that can be reported without failing.
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Kind {
+    /// A crate that is now compiled in more versions.
+    Duplicate,
+    /// A package from a source the old lockfile didn't use.
+    Source,
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Report {
     pub(crate) changes: Vec<String>,
+    pub(crate) warnings: Vec<String>,
     pub(crate) problems: Vec<String>,
 }
 
-pub(crate) fn compare(old: &Lock, new: &Lock, allow_duplicate: &[String]) -> anyhow::Result<Report> {
+impl Report {
+    /// A warning if `kind` is one of `warn`, else a problem.
+    fn flag(&mut self, warn: &[Kind], kind: Kind, line: String) {
+        if warn.contains(&kind) {
+            self.warnings.push(format!("? {line}"));
+        } else {
+            self.problems.push(format!("! {line}"));
+        }
+    }
+}
+
+pub(crate) fn compare(old: &Lock, new: &Lock, allow_duplicate: &[String], warn: &[Kind]) -> anyhow::Result<Report> {
     let found = new.dependents()?;
     let mut report = Report::default();
     let none = Versions::new();
@@ -181,12 +203,12 @@ pub(crate) fn compare(old: &Lock, new: &Lock, allow_duplicate: &[String]) -> any
                 && !known.contains(source)
                 && !known.is_empty()
             {
-                report.problems.push(format!("! {name} {version}: comes from a new source, {source}"));
+                report.flag(warn, Kind::Source, format!("{name} {version}: comes from a new source, {source}"));
             }
         }
         if is.len() > 1 && is.len() > was.len() && !allow_duplicate.contains(name) {
             let versions: Vec<&str> = is.keys().map(|(v, _)| v.as_str()).collect();
-            report.problems.push(format!("! {name}: now compiled in {} versions, {}", is.len(), versions.join(" and ")));
+            report.flag(warn, Kind::Duplicate, format!("{name}: now compiled in {} versions, {}", is.len(), versions.join(" and ")));
         }
     }
     Ok(report)
@@ -210,23 +232,61 @@ mod tests {
     }
 
     fn problems(old: &Lock, new: &Lock) -> Vec<String> {
-        compare(old, new, &[]).unwrap().problems
+        compare(old, new, &[], &[]).unwrap().problems
     }
 
     #[test]
     fn ordinary_changes_are_listed_and_pass() {
         let old = lock(&[("app", "0.1.0", "", ""), ("a", "1.0.0", REGISTRY, "x"), ("b", "1.0.0", REGISTRY, "y")]);
         let new = lock(&[("app", "0.2.0", "", ""), ("a", "1.0.1", REGISTRY, "z"), ("c", "1.0.0", REGISTRY, "w")]);
-        let report = compare(&old, &new, &[]).unwrap();
+        let report = compare(&old, &new, &[], &[]).unwrap();
         assert_eq!(report.changes, ["~ a 1.0.0 -> 1.0.1", "~ app 0.1.0 -> 0.2.0", "- b 1.0.0", "+ c 1.0.0"]);
         assert_eq!(report.problems, [""; 0]);
-        assert_eq!(compare(&old, &old, &[]).unwrap(), Report::default());
+        assert_eq!(compare(&old, &old, &[], &[]).unwrap(), Report::default());
     }
 
     #[test]
     fn a_checksum_that_changes_alone_is_a_problem() {
         let (old, new) = (lock(&[("a", "1.0.0", REGISTRY, "x")]), lock(&[("a", "1.0.0", REGISTRY, "y")]));
         assert_eq!(problems(&old, &new), ["! a 1.0.0: the checksum changed but the version didn't"]);
+    }
+
+    fn warned(old: &Lock, new: &Lock, warn: &[Kind]) -> Report {
+        compare(old, new, &[], warn).unwrap()
+    }
+
+    #[test]
+    fn a_warned_kind_moves_from_problems_to_warnings_and_the_other_stays() {
+        let old = lock(&[("a", "1.0.0", REGISTRY, "x"), ("b", "1.0.0", "git+https://github.com/o/b#1", "y")]);
+        let new =
+            lock(&[("a", "1.0.0", REGISTRY, "x"), ("a", "2.0.0", REGISTRY, "z"), ("b", "1.0.0", "git+https://github.com/fork/b#1", "y")]);
+        let dup = "a: now compiled in 2 versions, 1.0.0 and 2.0.0";
+        let src = "b 1.0.0: comes from a new source, git+https://github.com/fork/b";
+        let both = warned(&old, &new, &[]);
+        assert_eq!(both.problems, [format!("! {dup}"), format!("! {src}")]);
+        assert_eq!(both.warnings, [""; 0]);
+        let d = warned(&old, &new, &[Kind::Duplicate]);
+        assert_eq!((d.warnings, d.problems), ([format!("? {dup}")].into(), [format!("! {src}")].into()));
+        let s = warned(&old, &new, &[Kind::Source]);
+        assert_eq!((s.warnings, s.problems), ([format!("? {src}")].into(), [format!("! {dup}")].into()));
+        let all = warned(&old, &new, &[Kind::Duplicate, Kind::Source]);
+        assert_eq!((all.warnings, all.problems), ([format!("? {dup}"), format!("? {src}")].into(), vec![]));
+    }
+
+    #[test]
+    fn a_checksum_change_stays_a_problem_with_every_kind_warned() {
+        let (old, new) = (lock(&[("a", "1.0.0", REGISTRY, "x")]), lock(&[("a", "1.0.0", REGISTRY, "y")]));
+        let report = warned(&old, &new, &[Kind::Duplicate, Kind::Source]);
+        assert_eq!(report.problems, ["! a 1.0.0: the checksum changed but the version didn't"]);
+        assert_eq!(report.warnings, [""; 0]);
+    }
+
+    #[test]
+    fn allowing_a_duplicate_silences_it_even_when_warned() {
+        let one = lock(&[("a", "1.0.0", REGISTRY, "x")]);
+        let two = lock(&[("a", "1.0.0", REGISTRY, "x"), ("a", "2.0.0", REGISTRY, "y")]);
+        let report = compare(&one, &two, &["a".into()], &[Kind::Duplicate]).unwrap();
+        assert_eq!((report.warnings, report.problems), (vec![], vec![]));
     }
 
     #[test]
@@ -236,7 +296,7 @@ mod tests {
         assert_eq!(problems(&one, &two), ["! a: now compiled in 2 versions, 1.0.0 and 2.0.0"]);
         assert_eq!(problems(&two, &two), [""; 0]);
         assert_eq!(problems(&two, &one), [""; 0]);
-        assert_eq!(compare(&one, &two, &["a".into()]).unwrap().problems, [""; 0]);
+        assert_eq!(compare(&one, &two, &["a".into()], &[]).unwrap().problems, [""; 0]);
     }
 
     #[test]
@@ -268,7 +328,7 @@ mod tests {
 
     /// The lines for a workspace of `app`, which had no dependencies, and now has `packages`.
     fn added(packages: &[Entry]) -> Vec<String> {
-        compare(&graph(&[p("app", "0.1.0", "", &[])]), &graph(packages), &[]).unwrap().changes
+        compare(&graph(&[p("app", "0.1.0", "", &[])]), &graph(packages), &[], &[]).unwrap().changes
     }
 
     #[test]
@@ -397,7 +457,7 @@ mod tests {
     fn an_entry_that_matches_nothing_or_several_packages_is_refused() {
         let refused = |entry: &str| {
             let new = [p("app", "0.1.0", "", &[entry]), p("b", "1.0.0", REGISTRY, &[]), p("b", "2.0.0", REGISTRY, &[])];
-            compare(&graph(&[]), &graph(&new), &[]).unwrap_err().to_string()
+            compare(&graph(&[]), &graph(&new), &[], &[]).unwrap_err().to_string()
         };
         assert_eq!(refused("zz"), "\"zz\", a dependency of app 0.1.0, matches 0 packages");
         assert_eq!(refused("b 3.0.0"), "\"b 3.0.0\", a dependency of app 0.1.0, matches 0 packages");
@@ -407,7 +467,7 @@ mod tests {
     #[test]
     fn an_entry_whose_third_part_is_not_in_parentheses_matches_nothing() {
         let new = [p("app", "0.1.0", "", &["a 1.0.0 x"]), p("a", "1.0.0", REGISTRY, &[])];
-        let err = compare(&graph(&[]), &graph(&new), &[]).unwrap_err().to_string();
+        let err = compare(&graph(&[]), &graph(&new), &[], &[]).unwrap_err().to_string();
         assert_eq!(err, "\"a 1.0.0 x\", a dependency of app 0.1.0, matches 0 packages");
     }
 
@@ -421,7 +481,7 @@ mod tests {
     fn other_lines_do_not_change() {
         let old = lock(&[("a", "1.0.0", REGISTRY, "x"), ("b", "1.0.0", REGISTRY, "x"), ("c", "1.0.0", REGISTRY, "x")]);
         let new = lock(&[("a", "1.0.1", REGISTRY, "x"), ("c", "1.0.0", REGISTRY, "y")]);
-        let report = compare(&old, &new, &[]).unwrap();
+        let report = compare(&old, &new, &[], &[]).unwrap();
         assert_eq!(report.changes, ["~ a 1.0.0 -> 1.0.1", "- b 1.0.0"]);
         assert_eq!(report.problems, ["! c 1.0.0: the checksum changed but the version didn't"]);
     }

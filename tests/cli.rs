@@ -31,11 +31,36 @@ fn compares_a_commit_with_the_file_on_disk_or_another_commit() {
     let found = "+ a 2.0.0\n! a: now compiled in 2 versions, 1.0.0 and 2.0.0\n";
     assert_eq!(run(&[]), (Some(1), found.into()), "a lockfile below the repository's root");
     assert_eq!(run(&["--allow-duplicate", "a"]).0, Some(0));
+    assert_eq!(run(&["--warn", "source"]), (Some(1), found.into()), "another kind doesn't help");
     git(&root, &["commit", "-qam", "two"]);
     assert_eq!(run(&["--base", "HEAD^", "--head", "HEAD"]), (Some(1), found.into()));
 
     assert_eq!(run(&["--base", "no-such-commit"]).0, Some(2));
     assert_eq!(run(&["--lock", "missing.lock"]).0, Some(2));
+}
+
+#[test]
+fn warns_without_failing() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("warn");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("mkdir");
+    let package = |version: &str| format!("[[package]]\nname = \"a\"\nversion = \"{version}\"\n");
+    let write = |text: String| std::fs::write(root.join("Cargo.lock"), format!("version = 4\n{text}")).expect("write");
+    git(&root, &["init", "-q"]);
+    write(package("1.0.0"));
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "one"]);
+    write(package("1.0.0") + &package("2.0.0"));
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_lock-rules")).args(args).current_dir(&root).output().expect("run lock-rules");
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let (code, out, err) = run(&["--warn", "duplicate"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(out, "+ a 2.0.0\n? a: now compiled in 2 versions, 1.0.0 and 2.0.0\n");
+    assert_eq!(err, "lock-rules: 1 change(s), 0 problem(s), 1 warning(s)\n");
+    assert_eq!(run(&[]).2, "lock-rules: 1 change(s), 1 problem(s)\n");
+    assert_eq!(run(&["--warn", "nonsense"]).0, Some(2), "an unknown kind is a usage error");
 }
 
 #[test]
@@ -97,4 +122,6 @@ fn says_where_a_second_lockfile_is_out_of_step() {
     assert_eq!(stale("./first.lock").0, Some(2), "a file against itself");
     let mixed = run(&["--base", "HEAD", "stale", "--lock", "same.lock", "--with", "first.lock"]);
     assert_eq!(mixed.0, Some(2), "compare flags don't mix with stale");
+    let warn = run(&["--warn", "duplicate", "stale", "--lock", "same.lock", "--with", "first.lock"]);
+    assert_eq!(warn.0, Some(2), "--warn doesn't mix with stale");
 }

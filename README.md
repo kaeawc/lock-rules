@@ -29,8 +29,13 @@ lock-rules --base origin/main                 # ... against another commit
 lock-rules --base v1.0.0 --head v1.1.0        # two commits
 lock-rules --lock desktop/Cargo.lock          # another lockfile
 lock-rules --allow-duplicate syn              # accept a second version of one crate
+lock-rules --warn duplicate --warn source     # report those two as warnings, which don't fail
 lock-rules stale --lock desktop/Cargo.lock --with Cargo.lock   # a second workspace's lockfile against the first
 ```
+
+Use `--warn` where cargo-deny decides duplicates and sources by its own list of exceptions: the change is still shown,
+and the verdict is left to cargo-deny. A changed checksum can't be a warning, and neither can anything `stale` finds.
+`--allow-duplicate` still silences a crate altogether.
 
 `stale` takes no other flags and reads both files from disk. For each crate of yours (no `source`) that both
 lockfiles have, it says where `--lock` has fallen behind `--with`.
@@ -42,6 +47,7 @@ lockfiles have, it says where `--lock` has fallen behind `--with`.
 | `! ... the checksum changed but the version didn't` | The same release now has other contents |
 | `! ... now compiled in 2 versions` | The change added a duplicate; ones already there don't count |
 | `! ... comes from a new source` | A registry or git repository the old lockfile didn't use |
+| `? ...` | A duplicate or new source that `--warn` turned into a warning; listed after the changes, before the problems, and counted in the summary only when there are some |
 | `! crate: version 0.1.0 here, 0.2.0 in F` | `stale`: the crate's own version differs |
 | `! crate: depends on foo here, not in F` | `stale`: `--lock` lists a dependency of the crate that `--with` doesn't |
 | `! crate: base64 0.22.1 here, 0.23.1 in F` | `stale`: both list a dependency at versions that aren't semver-compatible (`0.22` and `0.23`, not `1.0.1` and `1.0.5`) |

@@ -6,18 +6,20 @@ use anyhow::{anyhow, bail, ensure};
 
 use crate::diff::Lock;
 
-/// What a crate depends on: each dependency's name with its versions, and whether one of them is our own.
-type Needs<'a> = BTreeMap<&'a str, (BTreeSet<&'a str>, bool)>;
+/// What a crate depends on: each dependency's name with its versions, each marked as one of our own or not.
+type Needs<'a> = BTreeMap<&'a str, BTreeSet<(&'a str, bool)>>;
 
 fn needs<'a>(lock: &'a Lock, edges: &[Vec<usize>], package: usize) -> Needs<'a> {
     let mut found = Needs::new();
     for &j in &edges[package] {
         let q = &lock.packages[j];
-        let (versions, own) = found.entry(q.name.as_str()).or_default();
-        versions.insert(q.version.as_str());
-        *own |= q.source.is_none();
+        found.entry(q.name.as_str()).or_default().insert((q.version.as_str(), q.source.is_none()));
     }
     found
+}
+
+fn kept<'a>(versions: &BTreeSet<(&'a str, bool)>, skip_own: bool) -> BTreeSet<&'a str> {
+    versions.iter().filter(|v| !(skip_own && v.1)).map(|v| v.0).collect()
 }
 
 fn own(lock: &Lock) -> BTreeMap<&str, Vec<usize>> {
@@ -64,16 +66,19 @@ pub(crate) fn stale(lock: &Lock, with: &Lock, with_name: &str) -> anyhow::Result
         for dep in mine.keys().filter(|d| !theirs.contains_key(*d)) {
             problems.push(format!("! {name}: depends on {dep} here, not in {with_name}"));
         }
-        for (dep, (versions, ours)) in &mine {
-            let Some((other, theirs_own)) = theirs.get(dep) else { continue };
-            // Ours in both: compared as a crate.
-            if *ours && *theirs_own {
+        for (dep, versions) in &mine {
+            let Some(other) = theirs.get(dep) else { continue };
+            // Ours in both: those versions are compared as a crate, the published ones here.
+            let skip = versions.iter().any(|v| v.1) && other.iter().any(|v| v.1);
+            let (versions, other) = (kept(versions, skip), kept(other, skip));
+            if other.is_empty() && !versions.is_empty() {
+                problems.push(format!("! {name}: depends on a published {dep} here, not in {with_name}"));
                 continue;
             }
             // A version only `with` has says nothing, like a dependency only it has.
-            if !classes(versions)?.is_subset(&classes(other)?) {
+            if !classes(&versions)?.is_subset(&classes(&other)?) {
                 let join = |v: &BTreeSet<&str>| v.iter().copied().collect::<Vec<_>>().join(", ");
-                problems.push(format!("! {name}: {dep} {} here, {} in {with_name}", join(versions), join(other)));
+                problems.push(format!("! {name}: {dep} {} here, {} in {with_name}", join(&versions), join(&other)));
             }
         }
     }
@@ -167,6 +172,20 @@ mod tests {
         let with = [("core", "0.1.0", "", &["util"][..]), ("util", "2.0.0", "", &[])];
         assert_eq!(run(&here, &with), ["! core: util 1.0.0 here, 2.0.0 in Cargo.lock"]);
         assert_eq!(run(&with, &here), ["! core: util 2.0.0 here, 1.0.0 in Cargo.lock"]);
+    }
+
+    #[test]
+    fn a_published_crate_beside_our_own_of_the_same_name_is_still_compared() {
+        let at = |dep: &'static [&'static str], v: &'static str| {
+            [("core", "0.1.0", "", dep), ("foo", "0.1.0", "", &[][..]), ("foo", v, REGISTRY, &[])]
+        };
+        let (old, new, patch) =
+            (at(&["foo 0.1.0", "foo 0.5.0"], "0.5.0"), at(&["foo 0.1.0", "foo 0.6.0"], "0.6.0"), at(&["foo 0.1.0", "foo 0.5.3"], "0.5.3"));
+        assert_eq!(run(&old, &new), ["! core: foo 0.5.0 here, 0.6.0 in Cargo.lock"]);
+        assert_eq!(run(&old, &patch), [""; 0]);
+        let ours = at(&["foo 0.1.0"], "0.5.0");
+        assert_eq!(run(&old, &ours), ["! core: depends on a published foo here, not in Cargo.lock"]);
+        assert_eq!(run(&ours, &old), [""; 0]);
     }
 
     #[test]

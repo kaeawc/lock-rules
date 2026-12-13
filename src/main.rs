@@ -9,7 +9,7 @@ use std::process::{Command, ExitCode};
 use anyhow::{Context, ensure};
 use clap::{Parser, Subcommand};
 
-use diff::{Lock, compare};
+use diff::{Kind, Lock, compare};
 use stale::stale;
 
 #[derive(Parser)]
@@ -37,6 +37,9 @@ struct Cli {
     /// Accept another version of this crate (repeatable).
     #[arg(long, value_name = "CRATE")]
     allow_duplicate: Vec<String>,
+    /// Report this kind of finding as a warning, which doesn't fail (repeatable).
+    #[arg(long, value_name = "KIND")]
+    warn: Vec<Kind>,
 }
 
 #[derive(Subcommand)]
@@ -93,11 +96,12 @@ fn check_change(cli: &Cli) -> anyhow::Result<ExitCode> {
     };
     let old = Lock::parse(&old).with_context(|| format!("{} at {}", cli.lock.display(), cli.base))?;
     let new = Lock::parse(&new).with_context(|| format!("{}", cli.lock.display()))?;
-    let report = compare(&old, &new, &cli.allow_duplicate).with_context(|| format!("{}", cli.lock.display()))?;
-    for line in report.changes.iter().chain(&report.problems) {
+    let report = compare(&old, &new, &cli.allow_duplicate, &cli.warn).with_context(|| format!("{}", cli.lock.display()))?;
+    for line in report.changes.iter().chain(&report.warnings).chain(&report.problems) {
         println!("{line}");
     }
-    eprintln!("lock-rules: {} change(s), {} problem(s)", report.changes.len(), report.problems.len());
+    let warnings = if report.warnings.is_empty() { String::new() } else { format!(", {} warning(s)", report.warnings.len()) };
+    eprintln!("lock-rules: {} change(s), {} problem(s){warnings}", report.changes.len(), report.problems.len());
     Ok(if report.problems.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) })
 }
 
