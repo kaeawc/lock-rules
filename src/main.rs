@@ -4,7 +4,7 @@ mod diff;
 mod stale;
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Output};
 
 use anyhow::{Context, ensure};
 use clap::{Parser, Subcommand};
@@ -25,10 +25,10 @@ use stale::stale;
 struct Cli {
     #[command(subcommand)]
     command: Option<Sub>,
-    /// The commit to compare with: where it and the new side last had the same history, so what it gained since doesn't count.
+    /// The commit to compare with, at its merge base with the new side: what it gained since doesn't count.
     #[arg(long, default_value = "HEAD")]
     base: String,
-    /// The commit to check; the file on disk (compared as HEAD) if not given.
+    /// The commit to check; the file on disk if not given.
     #[arg(long)]
     head: Option<String>,
     /// The lockfile, relative to the current directory.
@@ -89,13 +89,14 @@ fn check_stale(lock: &Path, with: &Path) -> anyhow::Result<ExitCode> {
 }
 
 fn check_change(cli: &Cli) -> anyhow::Result<ExitCode> {
-    let start = merge_base(&cli.base, cli.head.as_deref().unwrap_or("HEAD"))?;
-    let old = at_commit(&start, &cli.lock).with_context(|| format!("--base {}", cli.base))?;
+    let start = merge_base(&cli.base, cli.head.as_deref())?;
+    let split = || format!("{} at {start}, the merge base with {}", cli.lock.display(), cli.base);
+    let old = at_commit(&start, &cli.lock).with_context(split)?;
     let new = match &cli.head {
         Some(head) => at_commit(head, &cli.lock)?,
         None => std::fs::read_to_string(&cli.lock).with_context(|| format!("read {}", cli.lock.display()))?,
     };
-    let old = Lock::parse(&old).with_context(|| format!("{} at {}", cli.lock.display(), cli.base))?;
+    let old = Lock::parse(&old).with_context(split)?;
     let new = Lock::parse(&new).with_context(|| format!("{}", cli.lock.display()))?;
     let report = compare(&old, &new, &cli.allow_duplicate, &cli.warn).with_context(|| format!("{}", cli.lock.display()))?;
     for line in report.changes.iter().chain(&report.warnings).chain(&report.problems) {
@@ -106,20 +107,44 @@ fn check_change(cli: &Cli) -> anyhow::Result<ExitCode> {
     Ok(if report.problems.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) })
 }
 
-fn merge_base(base: &str, new: &str) -> anyhow::Result<String> {
-    let out = Command::new("git").args(["merge-base", "--end-of-options", base, new]).output().context("start git")?;
-    let said = String::from_utf8_lossy(&out.stderr);
-    // Exit 1 with nothing said is how git tells that there is none.
-    let none = out.status.code() == Some(1) && out.stdout.is_empty() && said.trim().is_empty();
-    ensure!(!none, "no merge base of {base} and {new}; a shallow clone can cause this");
-    ensure!(out.status.success(), "git merge-base {base} {new}: {}", said.trim());
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+/// The commit where `base` and the new side split. Without `head`, the new side is the file on disk, which during a merge
+/// also has what is being merged.
+fn merge_base(base: &str, head: Option<&str>) -> anyhow::Result<String> {
+    let repo = git(&["rev-parse", "--is-shallow-repository", "--git-path", "MERGE_HEAD"])?;
+    let repo = said(&repo)?;
+    let (shallow, merging) = repo.split_once('\n').context("git rev-parse printed one line")?;
+    let new = head.unwrap_or("HEAD");
+    let mut sides = vec![base, new];
+    if head.is_none() && Path::new(merging).exists() {
+        sides.push("MERGE_HEAD");
+    }
+    let out = git(&[&["merge-base", "--all", "--end-of-options"], &sides[..]].concat())?;
+    ensure!(out.status.code() != Some(1), "{base} and {new} have no merge base; a shallow clone can cause this");
+    let found = said(&out)?;
+    ensure!(found.lines().count() == 1, "{base} and {new} have several merge bases; give --base the commit to compare with");
+    // Missing history can make git answer an older commit, but not when it is one of the sides.
+    if shallow == "true" {
+        let tips = git(&[&["rev-list", "--no-walk", "--end-of-options"], &sides[..]].concat())?;
+        let sure = said(&tips)?.lines().any(|tip| tip == found);
+        ensure!(sure, "a shallow clone can't tell where {base} and {new} split; fetch the full history");
+    }
+    Ok(found)
 }
 
 fn at_commit(commit: &str, lock: &Path) -> anyhow::Result<String> {
     // `./` makes git read the path from the current directory, not from the repository's root.
     let object = format!("{commit}:./{}", lock.display());
-    let out = Command::new("git").args(["show", "--end-of-options", &object]).output().context("start git")?;
+    let out = git(&["show", "--end-of-options", &object])?;
     ensure!(out.status.success(), "git show {object}: {}", String::from_utf8_lossy(&out.stderr).trim());
     String::from_utf8(out.stdout).with_context(|| format!("{object} isn't UTF-8"))
+}
+
+fn git(args: &[&str]) -> anyhow::Result<Output> {
+    Command::new("git").args(args).output().context("start git")
+}
+
+/// What git printed, or its error.
+fn said(out: &Output) -> anyhow::Result<String> {
+    ensure!(out.status.success(), "git: {}", String::from_utf8_lossy(&out.stderr).trim());
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }

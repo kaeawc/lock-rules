@@ -204,6 +204,52 @@ fn cant_compare_without_a_merge_base_or_a_commit() {
     assert_eq!((code, out.as_str()), (Some(2), ""));
     assert!(err.contains("merge base") && err.contains("shallow"), "{err}");
     assert_eq!(lock_rules(&root, &["--base", "no-such-commit"]).0, Some(2));
-    assert_eq!(lock_rules(&root, &["--base", "-x"]).0, Some(2), "not an option");
-    assert_eq!(lock_rules(&root, &["--base=--version"]).0, Some(2), "not an option");
+    assert_eq!(lock_rules(&root, &["--base=--octopus"]).0, Some(2), "not an option");
+}
+
+#[test]
+fn leaves_out_what_an_unfinished_merge_brings_in() {
+    let root = repo("merging", &["a"]);
+    git(&root, &["switch", "-qc", "side"]);
+    std::fs::write(root.join("README"), "x").expect("write");
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "docs"]);
+    git(&root, &["switch", "-q", "main"]);
+    commit(&root, &["a", "a@2.0.0"], "main adds a duplicate");
+    git(&root, &["switch", "-q", "side"]);
+    git(&root, &["merge", "-q", "--no-commit", "main"]);
+    assert_eq!(lock_rules(&root, &["--base", "main"]).2, "lock-rules: 0 change(s), 0 problem(s)\n");
+    assert_eq!(lock_rules(&root, &[]).0, Some(1), "HEAD doesn't have it yet");
+}
+
+#[test]
+fn cant_compare_with_several_merge_bases() {
+    let root = repo("crossed", &["a"]);
+    git(&root, &["switch", "-qc", "side"]);
+    git(&root, &["commit", "-q", "--allow-empty", "-m", "side"]);
+    git(&root, &["switch", "-q", "main"]);
+    git(&root, &["commit", "-q", "--allow-empty", "-m", "main"]);
+    git(&root, &["tag", "before"]);
+    git(&root, &["merge", "-q", "-m", "side into main", "side"]);
+    git(&root, &["switch", "-q", "side"]);
+    git(&root, &["merge", "-q", "-m", "main into side", "before"]);
+    let (code, _, err) = lock_rules(&root, &["--base", "main"]);
+    assert!(code == Some(2) && err.contains("several merge bases"), "{err}");
+    assert_eq!(lock_rules(&root, &["--base", "before"]).0, Some(0));
+}
+
+#[test]
+fn a_shallow_clone_compares_only_with_an_ancestor() {
+    let root = repo("deep", &["a"]);
+    git(&root, &["switch", "-qc", "side"]);
+    commit(&root, &["a", "b"], "side");
+    git(&root, &["switch", "-q", "main"]);
+    git(&root, &["commit", "-q", "--allow-empty", "-m", "main"]);
+    git(&root, &["switch", "-q", "side"]);
+    let shallow = root.join("shallow");
+    let url = format!("file://{}", root.display());
+    git(&root, &["clone", "-q", "--depth", "2", "--no-single-branch", &url, shallow.to_str().expect("UTF-8")]);
+    assert_eq!(lock_rules(&shallow, &["--base", "HEAD^"]).1, "+ b 1.0.0\n");
+    let (code, _, err) = lock_rules(&shallow, &["--base", "origin/main"]);
+    assert!(code == Some(2) && err.contains("shallow"), "git finds the start, but can't be sure: {err}");
 }

@@ -34,8 +34,9 @@ lock-rules stale --lock desktop/Cargo.lock --with Cargo.lock   # a second worksp
 ```
 
 `--base` is compared at its merge base with the new side (`--head`, or `HEAD` for the file on disk), so a branch behind
-`main` isn't blamed for what `main` changed since. A new side that is already part of the base has 0 changes, so swapping the
-two reports nothing.
+`main` isn't blamed for what `main` changed since. A new side that is already part of the base has 0 changes, so swapping
+the two reports nothing. In a shallow clone the base has to be an ancestor of the new side, as `HEAD^` is on a pull
+request's merge commit with `fetch-depth: 2`; anything else needs the full history.
 
 Use `--warn` where cargo-deny decides duplicates and sources by its own list of exceptions: the change is still shown,
 and the verdict is left to cargo-deny. A changed checksum can't be a warning, and neither can anything `stale` finds.
@@ -67,7 +68,7 @@ compatible one in `F`. `stale` ends with `lock-rules: N shared crate(s), M probl
 | --- | --- |
 | 0 | Nothing needs a person |
 | 1 | Something does |
-| 2 | Can't compare: no such commit or file, no merge base of `--base` and the new side (a shallow clone can cause it), a lockfile version other than 3 and 4, or a `dependencies` entry in the new lockfile that matches no package or several. `stale`: such an entry in either lockfile, a version it can't read, no crate of yours in both, several of one name, or one file given twice |
+| 2 | Can't compare: no such commit or file, no merge base of `--base` and the new side, several, or a shallow clone that can't tell, a lockfile version other than 3 and 4, or a `dependencies` entry in the new lockfile that matches no package or several. `stale`: such an entry in either lockfile, a version it can't read, no crate of yours in both, several of one name, or one file given twice |
 
 ## Limits
 
