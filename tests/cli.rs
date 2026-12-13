@@ -521,7 +521,7 @@ fn checks_every_lockfile_it_is_given() {
 
 /// What `stale` says of a lockfile with this text; the process may not crash, so a regression fails here alone.
 fn stale_of(name: &str, text: &str) -> (Option<i32>, String) {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("nested");
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("nested").join(name);
     std::fs::create_dir_all(&root).expect("mkdir");
     std::fs::write(root.join(format!("{name}.lock")), text).expect("write");
     std::fs::write(root.join("first.lock"), "version = 4\n").expect("write");
@@ -557,7 +557,7 @@ fn a_brace_in_a_string_or_comment_is_no_inline_table() {
     for (name, text) in [
         ("ends_empty", "version = 4\nx = \"\"".to_string()),
         ("ends_empty_literal", "version = 4\nx = ''".to_string()),
-        ("comment", "version = 4 # {\n".to_string()),
+        ("comment_ok", "version = 4 # {\n".to_string()),
         ("ml", "version = 4\nx = \"\"\"{\"\"\"\ny = \'\'\'{\'\'\'\n".to_string()),
         ("git", format!("version = 3\n[[package]]\nname = \"a\"\nversion = \"1.0.0\"\nsource = \"{git}\"\n")),
     ] {
