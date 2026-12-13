@@ -75,6 +75,7 @@ fn check_stale(lock: &Path, with: &Path) -> anyhow::Result<ExitCode> {
         Lock::parse(&text).with_context(|| format!("{}", path.display()))
     };
     let (here, there) = (read(lock)?, read(with)?);
+    ensure!(lock.canonicalize()? != with.canonicalize()?, "--lock and --with are the same file, {}", lock.display());
     let (shared, problems) =
         stale(&here, &there, &with.display().to_string()).with_context(|| format!("{} and {}", lock.display(), with.display()))?;
     for line in &problems {

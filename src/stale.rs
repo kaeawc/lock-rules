@@ -20,26 +20,24 @@ fn needs<'a>(lock: &'a Lock, edges: &[Vec<usize>], package: usize) -> Needs<'a> 
     found
 }
 
-/// The own crates by name; two with one name can't be told apart.
-fn own(lock: &Lock) -> anyhow::Result<BTreeMap<&str, usize>> {
-    let mut found = BTreeMap::new();
+fn own(lock: &Lock) -> BTreeMap<&str, Vec<usize>> {
+    let mut found: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (i, p) in lock.packages.iter().enumerate().filter(|(_, p)| p.source.is_none()) {
-        ensure!(found.insert(p.name.as_str(), i).is_none(), "two crates of ours are named {}", p.name);
+        found.entry(&p.name).or_default().push(i);
     }
-    Ok(found)
+    found
 }
 
-/// Cargo's caret rule: versions with the same key are compatible.
+/// Cargo's caret rule: versions with the same key are compatible. A pre-release counts as its release:
+/// `1.0.0-rc.1` in a manifest accepts both `1.0.0-rc.2` and `1.0.0`.
 fn class(version: &str) -> anyhow::Result<String> {
-    let bare = version.split('+').next().unwrap_or(version);
-    let (numbers, pre) = bare.split_once('-').map_or((bare, false), |(n, _)| (n, true));
+    let numbers = version.split(['+', '-']).next().unwrap_or(version);
     let parts: Vec<u64> =
         numbers.split('.').map(str::parse).collect::<Result<_, _>>().map_err(|_| anyhow!("{version:?} isn't a version"))?;
     let [major, minor, patch] = parts[..] else { bail!("{version:?} isn't a version") };
-    Ok(match (pre, major, minor) {
-        (true, ..) => bare.to_owned(),
-        (_, 0, 0) => format!("0.0.{patch}"),
-        (_, 0, _) => format!("0.{minor}"),
+    Ok(match (major, minor) {
+        (0, 0) => format!("0.0.{patch}"),
+        (0, _) => format!("0.{minor}"),
         _ => major.to_string(),
     })
 }
@@ -50,25 +48,30 @@ fn classes(versions: &BTreeSet<&str>) -> anyhow::Result<BTreeSet<String>> {
 
 /// The number of crates of ours that both lockfiles have, and where `lock` is out of step with `with`.
 pub(crate) fn stale(lock: &Lock, with: &Lock, with_name: &str) -> anyhow::Result<(usize, Vec<String>)> {
-    let (here, there) = (own(lock)?, own(with)?);
+    let (here, there) = (own(lock), own(with));
     let (edges, with_edges) = (lock.dependencies()?, with.dependencies()?);
     let mut problems = Vec::new();
     let mut shared = 0;
-    for (name, &i) in &here {
-        let Some(&j) = there.get(name) else { continue };
+    for (name, mine) in &here {
+        let Some(theirs) = there.get(name) else { continue };
+        let ([i], [j]) = (&mine[..], &theirs[..]) else { bail!("several crates of ours are named {name}") };
         shared += 1;
-        let (a, b) = (&lock.packages[i], &with.packages[j]);
+        let (a, b) = (&lock.packages[*i], &with.packages[*j]);
         if a.version != b.version {
             problems.push(format!("! {name}: version {} here, {} in {with_name}", a.version, b.version));
         }
-        let (mine, theirs) = (needs(lock, &edges, i), needs(with, &with_edges, j));
+        let (mine, theirs) = (needs(lock, &edges, *i), needs(with, &with_edges, *j));
         for dep in mine.keys().filter(|d| !theirs.contains_key(*d)) {
             problems.push(format!("! {name}: depends on {dep} here, not in {with_name}"));
         }
         for (dep, (versions, ours)) in &mine {
             let Some((other, theirs_own)) = theirs.get(dep) else { continue };
+            // Ours in both: compared as a crate.
+            if *ours && *theirs_own {
+                continue;
+            }
             // A version only `with` has says nothing, like a dependency only it has.
-            if !ours && !theirs_own && !classes(versions)?.is_subset(&classes(other)?) {
+            if !classes(versions)?.is_subset(&classes(other)?) {
                 let join = |v: &BTreeSet<&str>| v.iter().copied().collect::<Vec<_>>().join(", ");
                 problems.push(format!("! {name}: {dep} {} here, {} in {with_name}", join(versions), join(other)));
             }
@@ -131,8 +134,10 @@ mod tests {
         assert_eq!(bad("0.22.1", "0.23.1"), ["! core: a 0.22.1 here, 0.23.1 in Cargo.lock"]);
         assert_eq!(bad("0.0.1", "0.0.2"), ["! core: a 0.0.1 here, 0.0.2 in Cargo.lock"]);
         assert_eq!(bad("1.0.0", "2.0.0"), ["! core: a 1.0.0 here, 2.0.0 in Cargo.lock"]);
-        assert_eq!(bad("1.0.0", "1.0.0-rc.1"), ["! core: a 1.0.0 here, 1.0.0-rc.1 in Cargo.lock"]);
-        for (a, b) in [("1.0.1", "1.0.5"), ("0.22.1", "0.22.9"), ("0.0.1", "0.0.1+b"), ("1.0.0-rc.1", "1.0.0-rc.1+b")] {
+        assert_eq!(bad("1.0.0-rc.1", "2.0.0-rc.1"), ["! core: a 1.0.0-rc.1 here, 2.0.0-rc.1 in Cargo.lock"]);
+        for (a, b) in
+            [("1.0.1", "1.0.5"), ("0.22.1", "0.22.9"), ("0.0.1", "0.0.1+b"), ("1.0.0-rc.1", "1.0.0-rc.2"), ("1.0.0-rc.1", "1.0.0")]
+        {
             assert_eq!(bad(a, b), [""; 0], "{a} {b}");
         }
     }
@@ -154,6 +159,22 @@ mod tests {
         assert_eq!(run(&here, &with), ["! util: version 0.1.0 here, 0.2.0 in Cargo.lock"]);
         let without = [("core", "0.1.0", "", &[][..]), ("util", "0.1.0", "", &[])];
         assert_eq!(run(&here, &without), ["! core: depends on util here, not in Cargo.lock"]);
+    }
+
+    #[test]
+    fn a_dependency_that_is_ours_in_one_lockfile_only_is_compared_by_version() {
+        let here = [("core", "0.1.0", "", &["util"][..]), ("util", "1.0.0", REGISTRY, &[])];
+        let with = [("core", "0.1.0", "", &["util"][..]), ("util", "2.0.0", "", &[])];
+        assert_eq!(run(&here, &with), ["! core: util 1.0.0 here, 2.0.0 in Cargo.lock"]);
+        assert_eq!(run(&with, &here), ["! core: util 2.0.0 here, 1.0.0 in Cargo.lock"]);
+    }
+
+    #[test]
+    fn two_crates_of_ours_with_one_name_matter_only_when_shared() {
+        let here = [("core", "0.1.0", "", &[][..]), ("x", "0.1.0", "", &[]), ("x", "0.2.0", "", &[])];
+        assert_eq!(run(&here, &[("core", "0.1.0", "", &[])]), [""; 0]);
+        let with = lock(&[("core", "0.1.0", "", &[]), ("x", "0.1.0", "", &[])]);
+        assert_eq!(stale(&lock(&here), &with, "F").unwrap_err().to_string(), "several crates of ours are named x");
     }
 
     #[test]

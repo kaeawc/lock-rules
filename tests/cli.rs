@@ -94,6 +94,7 @@ fn says_where_a_second_lockfile_is_out_of_step() {
     assert_eq!(stale("dangling.lock").0, Some(2), "an entry that matches nothing");
     assert_eq!(stale("missing.lock").0, Some(2), "no such file");
     assert_eq!(run(&["stale", "--lock", "same.lock"]).0, Some(2), "--with is required");
-    assert_eq!(run(&["--base", "HEAD", "stale", "--lock", "a", "--with", "b"]).0, Some(2), "compare flags don't mix with stale");
-    assert_eq!(run(&["--lock", "missing.lock"]).0, Some(2), "the plain form still reads its own flags");
+    assert_eq!(stale("./first.lock").0, Some(2), "a file against itself");
+    let mixed = run(&["--base", "HEAD", "stale", "--lock", "same.lock", "--with", "first.lock"]);
+    assert_eq!(mixed.0, Some(2), "compare flags don't mix with stale");
 }

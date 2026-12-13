@@ -42,8 +42,8 @@ lockfiles have, it says where `--lock` has fallen behind `--with`.
 | `! crate: depends on foo here, not in F` | `stale`: `--lock` lists a dependency of the crate that `--with` doesn't |
 | `! crate: base64 0.22.1 here, 0.23.1 in F` | `stale`: both list a dependency at versions that aren't semver-compatible (`0.22` and `0.23`, not `1.0.1` and `1.0.5`) |
 
-`F` is the `--with` path as given. A dependency that is one of your own crates is only checked for being listed;
-its version is checked as a crate. If a crate depends on one name at several versions, each needs a
+`F` is the `--with` path as given. A dependency that is one of your own crates in both is only checked for being
+listed; its version is checked as a crate. If a crate depends on one name at several versions, each needs a
 compatible one in `F`. `stale` ends with `lock-rules: N shared crate(s), M problem(s)`.
 
 ## Exit codes
@@ -52,7 +52,7 @@ compatible one in `F`. `stale` ends with `lock-rules: N shared crate(s), M probl
 | --- | --- |
 | 0 | Nothing needs a person |
 | 1 | Something does |
-| 2 | Can't compare: no such commit or file, a lockfile version other than 3 and 4, or a `dependencies` entry in the new lockfile that matches no package or several. `stale`: such an entry in either lockfile, a version it can't read, or no crate of yours in both |
+| 2 | Can't compare: no such commit or file, a lockfile version other than 3 and 4, or a `dependencies` entry in the new lockfile that matches no package or several. `stale`: such an entry in either lockfile, a version it can't read, no crate of yours in both, several of one name, or one file given twice |
 
 ## Limits
 
@@ -62,7 +62,10 @@ compatible one in `F`. `stale` ends with `lock-rules: N shared crate(s), M probl
 - A crate reached only through a `[replace]` isn't explained.
 - The first registry or git source in a lockfile that had none isn't reported.
 - `stale`: a dependency `--with` gained and `--lock` needs isn't reported; the lockfile can't tell it from a dev-dependency.
-- `stale` takes two crates of yours with one name for the same crate.
+- `stale` takes a crate of yours in each lockfile with one name for the same crate, with the same features: a path crate
+  outside the first workspace can list a dependency there that the first doesn't.
+- `stale` compares versions, not requirements: a range such as `>=0.14, <0.17` can be reported though both versions fit it,
+  and another source or git commit at the same version isn't reported.
 - `stale` names a mismatch whoever caused it, so run it when either lockfile changed. It has no base commit, so it can't leave out the mismatches that were there before.
 
 ## License
