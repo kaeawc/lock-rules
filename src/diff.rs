@@ -300,7 +300,11 @@ pub(crate) fn compare(old: &Lock, new: &Lock, allow_duplicate: &[String], warn: 
     }
     if !grouped.is_empty() {
         let names: Vec<&str> = grouped.into_iter().collect();
-        report.flag(warn, Kind::Duplicate, format!("held only by the duplicates above, so also in several versions: {}", names.join(", ")));
+        report.flag(
+            warn,
+            Kind::Duplicate,
+            format!("held only by the duplicates above, and also in several versions: {}", names.join(", ")),
+        );
     }
     Ok(report)
 }
@@ -658,7 +662,7 @@ mod tests {
         assert_eq!(report.warnings, ["? x: now compiled in 2 versions, 1.0.0 (via top) and 2.0.0"]);
     }
 
-    const GROUP: &str = "! held only by the duplicates above, so also in several versions";
+    const GROUP: &str = "! held only by the duplicates above, and also in several versions";
 
     /// Two versions of a crate, each with its own dependency entries.
     fn two(name: &str, one: &[&str], two: &[&str]) -> Vec<Entry> {
@@ -704,6 +708,12 @@ mod tests {
             two("c", &[], &[]),
         ]
         .concat();
+        assert_eq!(heads(&duplicates(&new)), ["! c", "! r"]);
+    }
+
+    #[test]
+    fn a_crate_with_a_version_nothing_holds_keeps_its_line() {
+        let new = [vec![p("app", "0.1.0", "", &["r 1.0.0", "r 2.0.0"])], two("r", &["c 1.0.0"], &[]), two("c", &[], &[])].concat();
         assert_eq!(heads(&duplicates(&new)), ["! c", "! r"]);
     }
 

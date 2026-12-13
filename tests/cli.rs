@@ -292,7 +292,7 @@ fn names_the_duplicates_that_only_other_duplicates_hold_on_one_line() {
     let out = Command::new(env!("CARGO_BIN_EXE_lock-rules")).current_dir(&root).output().expect("run lock-rules");
     let lines = "+ c 1.0.0 (via r), 2.0.0 (via r)\n+ r 1.0.0 (direct), 2.0.0 (direct)\n\
         ! r: now compiled in 2 versions, 1.0.0 (direct) and 2.0.0 (direct)\n\
-        ! held only by the duplicates above, so also in several versions: c\n";
+        ! held only by the duplicates above, and also in several versions: c\n";
     assert_eq!(String::from_utf8_lossy(&out.stdout), lines);
     assert_eq!(String::from_utf8_lossy(&out.stderr), "lock-rules: 2 change(s), 2 problem(s)\n");
     assert_eq!(out.status.code(), Some(1));
