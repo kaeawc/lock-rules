@@ -87,7 +87,7 @@ compatible one in `F`. `stale` ends with `lock-rules: N shared crate(s), M probl
 From version 0.4:
 
 ```toml
-lock-rules = { version = "0.4", default-features = false }   # without what only the command needs
+lock-rules = { version = "0.5", default-features = false }   # without what only the command needs
 ```
 
 ```rust
