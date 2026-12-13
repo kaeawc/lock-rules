@@ -182,3 +182,6 @@ jobs:
           SHA: ${{ inputs.ref || github.sha }}
           RUN_ID: ${{ github.run_id }}
           GH_TOKEN: ${{ github.token }}
+      # On a red main: the merges since the last green run, and the command that reruns each failed test alone.
+      - if: failure() && github.workflow == 'CI' && github.event_name == 'push'
+        uses: kaeawc/ci-verdict/red-main@5e673bc63e8ee64567767a04a7ab526a4526e86b
