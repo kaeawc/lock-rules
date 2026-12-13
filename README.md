@@ -76,6 +76,8 @@ compatible one in `F`. `stale` ends with `lock-rules: N shared crate(s), M probl
   [cargo-deny](https://embarkstudios.github.io/cargo-deny/) on every dependency change.
 - The lockfile doesn't say whether a dependency is for dev, build or one platform, so all of them count when naming what brought a crate in.
 - A crate reached only through a `[replace]` isn't explained.
+- In a `pre-merge-commit` hook, git doesn't say yet what is being merged, so it counts as the branch's change. A
+  `pre-commit` hook, and a merge stopped by a conflict or `--no-commit`, are fine.
 - The first registry or git source in a lockfile that had none isn't reported.
 - `stale`: a dependency `--with` gained and `--lock` needs isn't reported; the lockfile can't tell it from a dev-dependency.
 - `stale` takes a crate of yours in each lockfile with one name for the same crate, with the same features: a path crate

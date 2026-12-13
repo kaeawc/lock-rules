@@ -114,17 +114,16 @@ fn merge_base(base: &str, head: Option<&str>) -> anyhow::Result<String> {
     let repo = said(&repo)?;
     let (shallow, merging) = repo.split_once('\n').context("git rev-parse printed one line")?;
     let new = head.unwrap_or("HEAD");
-    let mut sides = vec![base, new];
-    if head.is_none() && Path::new(merging).exists() {
-        sides.push("MERGE_HEAD");
-    }
+    let merging = if head.is_none() && Path::new(merging).exists() { std::fs::read_to_string(merging)? } else { String::new() };
+    let sides: Vec<&str> = [base, new].into_iter().chain(merging.lines()).collect();
     let out = git(&[&["merge-base", "--all", "--end-of-options"], &sides[..]].concat())?;
     ensure!(out.status.code() != Some(1), "{base} and {new} have no merge base; a shallow clone can cause this");
     let found = said(&out)?;
     ensure!(found.lines().count() == 1, "{base} and {new} have several merge bases; give --base the commit to compare with");
-    // Missing history can make git answer an older commit, but not when it is one of the sides.
+    // Missing history can make git answer an older commit, but not when one side is an ancestor of the other.
     if shallow == "true" {
-        let tips = git(&[&["rev-list", "--no-walk", "--end-of-options"], &sides[..]].concat())?;
+        let whole = if merging.is_empty() { &sides[..] } else { &[base] };
+        let tips = git(&[&["rev-list", "--no-walk", "--end-of-options"], whole, &["--"]].concat())?;
         let sure = said(&tips)?.lines().any(|tip| tip == found);
         ensure!(sure, "a shallow clone can't tell where {base} and {new} split; fetch the full history");
     }

@@ -217,9 +217,17 @@ fn leaves_out_what_an_unfinished_merge_brings_in() {
     git(&root, &["switch", "-q", "main"]);
     commit(&root, &["a", "a@2.0.0"], "main adds a duplicate");
     git(&root, &["switch", "-q", "side"]);
-    git(&root, &["merge", "-q", "--no-commit", "main"]);
+    git(&root, &["merge", "-q", "--no-ff", "--no-commit", "main"]);
     assert_eq!(lock_rules(&root, &["--base", "main"]).2, "lock-rules: 0 change(s), 0 problem(s)\n");
     assert_eq!(lock_rules(&root, &[]).0, Some(1), "HEAD doesn't have it yet");
+
+    // Two at once, with the base second.
+    git(&root, &["merge", "--abort"]);
+    git(&root, &["switch", "-qc", "other", "main^"]);
+    git(&root, &["commit", "-q", "--allow-empty", "-m", "other"]);
+    git(&root, &["switch", "-q", "side"]);
+    git(&root, &["merge", "-q", "--no-ff", "--no-commit", "other", "main"]);
+    assert_eq!(lock_rules(&root, &["--base", "main"]).2, "lock-rules: 0 change(s), 0 problem(s)\n");
 }
 
 #[test]
@@ -230,9 +238,9 @@ fn cant_compare_with_several_merge_bases() {
     git(&root, &["switch", "-q", "main"]);
     git(&root, &["commit", "-q", "--allow-empty", "-m", "main"]);
     git(&root, &["tag", "before"]);
-    git(&root, &["merge", "-q", "-m", "side into main", "side"]);
+    git(&root, &["merge", "-q", "--no-ff", "-m", "side into main", "side"]);
     git(&root, &["switch", "-q", "side"]);
-    git(&root, &["merge", "-q", "-m", "main into side", "before"]);
+    git(&root, &["merge", "-q", "--no-ff", "-m", "main into side", "before"]);
     let (code, _, err) = lock_rules(&root, &["--base", "main"]);
     assert!(code == Some(2) && err.contains("several merge bases"), "{err}");
     assert_eq!(lock_rules(&root, &["--base", "before"]).0, Some(0));
@@ -250,6 +258,9 @@ fn a_shallow_clone_compares_only_with_an_ancestor() {
     let url = format!("file://{}", root.display());
     git(&root, &["clone", "-q", "--depth", "2", "--no-single-branch", &url, shallow.to_str().expect("UTF-8")]);
     assert_eq!(lock_rules(&shallow, &["--base", "HEAD^"]).1, "+ b 1.0.0\n");
+    git(&shallow, &["branch", "docs", "HEAD^"]);
+    std::fs::create_dir(shallow.join("docs")).expect("mkdir");
+    assert_eq!(lock_rules(&shallow, &["--base", "docs"]).1, "+ b 1.0.0\n", "a branch named like a directory");
     let (code, _, err) = lock_rules(&shallow, &["--base", "origin/main"]);
     assert!(code == Some(2) && err.contains("shallow"), "git finds the start, but can't be sure: {err}");
 }
