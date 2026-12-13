@@ -19,7 +19,7 @@ fn lock(app: &str, versions: &[(&str, &str)]) -> Lock {
 #[test]
 fn a_change_is_judged_without_the_command() {
     let (old, new) = (lock("0.1.0", &[("1.0.0", "x")]), lock("0.1.0", &[("1.0.0", "y"), ("2.0.0", "z")]));
-    let duplicate = "a: now compiled in 2 versions, 1.0.0 (direct) and 2.0.0 (direct)";
+    let duplicate = "a: now locked in 2 versions, 1.0.0 (direct) and 2.0.0 (direct)";
     let checksum = "a 1.0.0: the checksum changed but the version didn't";
 
     let report = compare(&old, &new, &[], &[]).unwrap();

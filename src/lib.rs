@@ -19,7 +19,7 @@
 //!
 //! let report = compare(&old, &new, &[], &[])?;
 //! assert_eq!(report.changes, ["+ a 2.0.0"]);
-//! assert_eq!(report.problems, ["a: now compiled in 2 versions, 1.0.0 and 2.0.0"]);
+//! assert_eq!(report.problems, ["a: now locked in 2 versions, 1.0.0 and 2.0.0"]);
 //!
 //! // The same finding as a warning, or not at all.
 //! assert_eq!(compare(&old, &new, &[], &[Kind::Duplicate])?.warnings, report.problems);

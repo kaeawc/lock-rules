@@ -44,7 +44,7 @@ struct Cli {
 /// A finding that can be reported without failing.
 #[derive(Clone, Copy, ValueEnum)]
 enum Warn {
-    /// A crate that is now compiled in more versions.
+    /// A crate that is now locked in more versions.
     Duplicate,
     /// A package from a source the old lockfile didn't use.
     Source,

@@ -259,7 +259,7 @@ fn origin(source: &str) -> &str {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Kind {
-    /// A crate that is now compiled in more versions.
+    /// A crate that is now locked in more versions.
     Duplicate,
     /// A package from a source the old lockfile didn't use.
     Source,
@@ -347,7 +347,7 @@ pub fn compare(old: &Lock, new: &Lock, allow_duplicate: &[String], warn: &[Kind]
         }
         if let Some(keys) = dups.get(name.as_str()).filter(|_| !grouped.contains(name.as_str())) {
             let versions: Vec<String> = keys.iter().map(|key| label(name, key, Lock::holders)).collect();
-            report.flag(warn, Kind::Duplicate, format!("{name}: now compiled in {} versions, {}", keys.len(), versions.join(" and ")));
+            report.flag(warn, Kind::Duplicate, format!("{name}: now locked in {} versions, {}", keys.len(), versions.join(" and ")));
         }
     }
     if !grouped.is_empty() {
@@ -444,7 +444,7 @@ mod tests {
         let old = lock(&[("a", "1.0.0", REGISTRY, "x"), ("b", "1.0.0", "git+https://github.com/o/b#1", "y")]);
         let new =
             lock(&[("a", "1.0.0", REGISTRY, "x"), ("a", "2.0.0", REGISTRY, "z"), ("b", "1.0.0", "git+https://github.com/fork/b#1", "y")]);
-        let dup = "a: now compiled in 2 versions, 1.0.0 and 2.0.0";
+        let dup = "a: now locked in 2 versions, 1.0.0 and 2.0.0";
         let src = "b 1.0.0: comes from a new source, git+https://github.com/fork/b";
         let both = warned(&old, &new, &[]);
         assert_eq!(both.problems, [dup, src]);
@@ -477,7 +477,7 @@ mod tests {
     fn only_a_new_duplicate_is_a_problem() {
         let one = lock(&[("a", "1.0.0", REGISTRY, "x")]);
         let two = lock(&[("a", "1.0.0", REGISTRY, "x"), ("a", "2.0.0", REGISTRY, "y")]);
-        assert_eq!(problems(&one, &two), ["a: now compiled in 2 versions, 1.0.0 and 2.0.0"]);
+        assert_eq!(problems(&one, &two), ["a: now locked in 2 versions, 1.0.0 and 2.0.0"]);
         assert_eq!(problems(&two, &two), [""; 0]);
         assert_eq!(problems(&two, &one), [""; 0]);
         assert_eq!(compare(&one, &two, &["a".into()], &[]).unwrap().problems, [""; 0]);
@@ -686,7 +686,7 @@ mod tests {
             p("x", "1.0.0", REGISTRY, &[]),
             p("x", "2.0.0", REGISTRY, &[]),
         ];
-        let line = "x: now compiled in 2 versions, 1.0.0 (needed by mid, via top) and 2.0.0 (direct)";
+        let line = "x: now locked in 2 versions, 1.0.0 (needed by mid, via top) and 2.0.0 (direct)";
         assert_eq!(duplicates(&new), [line]);
         // The same crates above and below: only `via`.
         let new = [
@@ -695,7 +695,7 @@ mod tests {
             p("x", "1.0.0", REGISTRY, &[]),
             p("x", "2.0.0", REGISTRY, &[]),
         ];
-        assert_eq!(duplicates(&new), ["x: now compiled in 2 versions, 1.0.0 (via top) and 2.0.0 (direct)"]);
+        assert_eq!(duplicates(&new), ["x: now locked in 2 versions, 1.0.0 (via top) and 2.0.0 (direct)"]);
     }
 
     #[test]
@@ -709,7 +709,7 @@ mod tests {
             new.push(p(&format!("t{i}"), "1.0.0", REGISTRY, &[&format!("m{i}")]));
             new.push(p(&format!("m{i}"), "1.0.0", REGISTRY, &["x 1.0.0"]));
         }
-        let line = "x: now compiled in 2 versions, 1.0.0 (needed by m1, m2, m3 and 1 more, via t1, t2, t3 and 1 more) and 2.0.0 (direct)";
+        let line = "x: now locked in 2 versions, 1.0.0 (needed by m1, m2, m3 and 1 more, via t1, t2, t3 and 1 more) and 2.0.0 (direct)";
         assert_eq!(duplicates(&new), [line]);
     }
 
@@ -717,13 +717,13 @@ mod tests {
     fn our_own_crate_a_crate_nothing_reaches_and_two_sources_have_no_holders() {
         let git = "git+https://github.com/o/x";
         let new = [p("app", "0.1.0", "", &["x 2.0.0"]), p("x", "1.0.0", "", &[]), p("x", "2.0.0", REGISTRY, &[])];
-        assert_eq!(duplicates(&new), ["x: now compiled in 2 versions, 1.0.0 and 2.0.0 (direct)"]);
+        assert_eq!(duplicates(&new), ["x: now locked in 2 versions, 1.0.0 and 2.0.0 (direct)"]);
         let new = [
             p("app", "0.1.0", "", &["x 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)"]),
             p("x", "1.0.0", REGISTRY, &[]),
             p("x", "1.0.0", &format!("{git}#1"), &[]),
         ];
-        assert_eq!(duplicates(&new), ["x: now compiled in 2 versions, 1.0.0 and 1.0.0 (direct)"]);
+        assert_eq!(duplicates(&new), ["x: now locked in 2 versions, 1.0.0 and 1.0.0 (direct)"]);
     }
 
     #[test]
@@ -744,8 +744,8 @@ mod tests {
             p("x", "2.0.0", REGISTRY, &[]),
         ];
         let lines = [
-            "m: now compiled in 3 versions, 0.9.0 (via t) and 0.10.0 (via u) and 0.10.0 (via u)",
-            "x: now compiled in 2 versions, 1.0.0 (needed by m 0.9.0, m 0.10.0, via t, u) and 2.0.0 (direct)",
+            "m: now locked in 3 versions, 0.9.0 (via t) and 0.10.0 (via u) and 0.10.0 (via u)",
+            "x: now locked in 2 versions, 1.0.0 (needed by m 0.9.0, m 0.10.0, via t, u) and 2.0.0 (direct)",
         ];
         assert_eq!(duplicates(&new), lines);
     }
@@ -759,7 +759,7 @@ mod tests {
             p("x", "2.0.0", REGISTRY, &[]),
         ];
         let report = compare(&graph(&[]), &graph(&new), &[], &[Kind::Duplicate]).unwrap();
-        assert_eq!(report.warnings, ["x: now compiled in 2 versions, 1.0.0 (via top) and 2.0.0"]);
+        assert_eq!(report.warnings, ["x: now locked in 2 versions, 1.0.0 (via top) and 2.0.0"]);
     }
 
     const GROUP: &str = "held only by the duplicates above, and also in several versions";
@@ -784,7 +784,7 @@ mod tests {
         ]
         .concat();
         let lines = duplicates(&new);
-        assert_eq!(lines[0], "r: now compiled in 2 versions, 1.0.0 (direct) and 2.0.0 (direct)");
+        assert_eq!(lines[0], "r: now locked in 2 versions, 1.0.0 (direct) and 2.0.0 (direct)");
         assert_eq!(lines[1..], [format!("{GROUP}: c, g")]);
     }
 
@@ -904,7 +904,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        assert_eq!(report.problems, ["x: now compiled in 2 versions, 0.62.2 and 0.100.0"]);
+        assert_eq!(report.problems, ["x: now locked in 2 versions, 0.62.2 and 0.100.0"]);
     }
 
     #[test]
