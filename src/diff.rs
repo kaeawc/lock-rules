@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::ensure;
+use anyhow::{bail, ensure};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -19,12 +19,17 @@ struct Package {
     /// Absent for the workspace's own crates.
     source: Option<String>,
     checksum: Option<String>,
+    #[serde(default)]
+    dependencies: Vec<String>,
 }
 
 /// Every version of a crate, each with where it comes from and its checksum.
 type Versions = BTreeMap<(String, Option<String>), Option<String>>;
 
-pub(crate) struct Lock(BTreeMap<String, Versions>);
+pub(crate) struct Lock {
+    crates: BTreeMap<String, Versions>,
+    packages: Vec<Package>,
+}
 
 impl Lock {
     pub(crate) fn parse(text: &str) -> anyhow::Result<Self> {
@@ -32,15 +37,83 @@ impl Lock {
         // Versions 1 and 2 keep checksums elsewhere, so a changed one would go unseen.
         ensure!(matches!(file.version, 3 | 4), "lockfile version {} isn't supported (3 and 4 are)", file.version);
         let mut crates: BTreeMap<String, Versions> = BTreeMap::new();
-        for p in file.package {
-            crates.entry(p.name).or_default().insert((p.version, p.source), p.checksum);
+        for p in &file.package {
+            crates.entry(p.name.clone()).or_default().insert((p.version.clone(), p.source.clone()), p.checksum.clone());
         }
-        Ok(Self(crates))
+        Ok(Self { crates, packages: file.package })
     }
 
     fn sources(&self) -> BTreeSet<&str> {
-        self.0.values().flat_map(BTreeMap::keys).filter_map(|(_, source)| source.as_deref()).map(origin).collect()
+        self.crates.values().flat_map(BTreeMap::keys).filter_map(|(_, source)| source.as_deref()).map(origin).collect()
     }
+
+    /// For each package, the packages that depend on it.
+    fn dependents(&self) -> anyhow::Result<Vec<Vec<usize>>> {
+        let mut by_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for (i, p) in self.packages.iter().enumerate() {
+            by_name.entry(&p.name).or_default().push(i);
+        }
+        let mut found = vec![Vec::new(); self.packages.len()];
+        for (i, p) in self.packages.iter().enumerate() {
+            for entry in &p.dependencies {
+                // `name`, `name version` or `name version (source)`, the source without its commit.
+                let mut parts = entry.splitn(3, ' ');
+                let (name, version) = (parts.next().unwrap_or_default(), parts.next());
+                let source = parts.next().map(|s| s.trim_matches(['(', ')']));
+                let mut hits: Vec<usize> = by_name
+                    .get(name)
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .filter(|&j| {
+                        let q = &self.packages[j];
+                        version.is_none_or(|v| q.version == v) && source.is_none_or(|s| q.source.as_deref().map(no_commit) == Some(s))
+                    })
+                    .collect();
+                // Our own crate and a published one can share a name and version; Cargo leaves ours without a source.
+                if hits.len() > 1 && version.is_some() && source.is_none() {
+                    hits.retain(|&j| self.packages[j].source.is_none());
+                }
+                let [j] = hits.as_slice() else {
+                    bail!("{entry:?}, a dependency of {} {}, matches {} packages", p.name, p.version, hits.len());
+                };
+                found[*j].push(i);
+            }
+        }
+        Ok(found)
+    }
+
+    /// How a package came in: `direct` if one of our own crates depends on it, else the direct dependencies above it.
+    fn via(&self, found: &[Vec<usize>], package: usize) -> Option<String> {
+        let own = |i: usize| self.packages[i].source.is_none();
+        if own(package) {
+            return None;
+        }
+        if found[package].iter().any(|&d| own(d)) {
+            return Some("direct".into());
+        }
+        let (mut names, mut seen, mut todo) = (BTreeSet::new(), BTreeSet::from([package]), vec![package]);
+        while let Some(i) = todo.pop() {
+            for &d in &found[i] {
+                if own(d) {
+                    names.insert(self.packages[i].name.as_str());
+                } else if seen.insert(d) {
+                    todo.push(d);
+                }
+            }
+        }
+        let names: Vec<&str> = names.into_iter().collect();
+        match names.as_slice() {
+            [] => None,
+            [a, b, c, rest @ ..] if !rest.is_empty() => Some(format!("via {a}, {b}, {c} and {} more", rest.len())),
+            names => Some(format!("via {}", names.join(", "))),
+        }
+    }
+}
+
+/// A source without its commit: an entry in `dependencies` has none.
+fn no_commit(source: &str) -> &str {
+    source.split('#').next().unwrap_or(source)
 }
 
 /// A source without its commit: moving a git dependency's `rev` isn't a new source.
@@ -54,20 +127,34 @@ pub(crate) struct Report {
     pub(crate) problems: Vec<String>,
 }
 
-pub(crate) fn compare(old: &Lock, new: &Lock, allow_duplicate: &[String]) -> Report {
+pub(crate) fn compare(old: &Lock, new: &Lock, allow_duplicate: &[String]) -> anyhow::Result<Report> {
+    let found = new.dependents()?;
     let mut report = Report::default();
     let none = Versions::new();
     let known = old.sources();
-    let names: BTreeSet<&String> = old.0.keys().chain(new.0.keys()).collect();
+    let names: BTreeSet<&String> = old.crates.keys().chain(new.crates.keys()).collect();
     for name in names {
-        let (was, is) = (old.0.get(name).unwrap_or(&none), new.0.get(name).unwrap_or(&none));
+        let (was, is) = (old.crates.get(name).unwrap_or(&none), new.crates.get(name).unwrap_or(&none));
         let gone: Vec<&str> = was.keys().filter(|k| !is.contains_key(*k)).map(|(v, _)| v.as_str()).collect();
-        let came: Vec<&str> = is.keys().filter(|k| !was.contains_key(*k)).map(|(v, _)| v.as_str()).collect();
+        let came: Vec<&(String, Option<String>)> = is.keys().filter(|k| !was.contains_key(*k)).collect();
+        let came_versions: Vec<&str> = came.iter().map(|(v, _)| v.as_str()).collect();
         match (gone.as_slice(), came.as_slice()) {
             ([], []) => {}
-            ([], came) => report.changes.push(format!("+ {name} {}", came.join(", "))),
+            ([], came) => {
+                let versions: Vec<String> = came
+                    .iter()
+                    .map(|(version, source)| {
+                        let at = new.packages.iter().position(|p| p.name == *name && p.version == *version && p.source == *source);
+                        match at.and_then(|i| new.via(&found, i)) {
+                            Some(how) => format!("{version} ({how})"),
+                            None => version.clone(),
+                        }
+                    })
+                    .collect();
+                report.changes.push(format!("+ {name} {}", versions.join(", ")));
+            }
             (gone, []) => report.changes.push(format!("- {name} {}", gone.join(", "))),
-            (gone, came) => report.changes.push(format!("~ {name} {} -> {}", gone.join(", "), came.join(", "))),
+            (gone, _) => report.changes.push(format!("~ {name} {} -> {}", gone.join(", "), came_versions.join(", "))),
         }
         for ((version, source), checksum) in is {
             if let Some(before) = was.get(&(version.clone(), source.clone()))
@@ -87,7 +174,7 @@ pub(crate) fn compare(old: &Lock, new: &Lock, allow_duplicate: &[String]) -> Rep
             report.problems.push(format!("! {name}: now compiled in {} versions, {}", is.len(), versions.join(" and ")));
         }
     }
-    report
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -108,17 +195,17 @@ mod tests {
     }
 
     fn problems(old: &Lock, new: &Lock) -> Vec<String> {
-        compare(old, new, &[]).problems
+        compare(old, new, &[]).unwrap().problems
     }
 
     #[test]
     fn ordinary_changes_are_listed_and_pass() {
         let old = lock(&[("app", "0.1.0", "", ""), ("a", "1.0.0", REGISTRY, "x"), ("b", "1.0.0", REGISTRY, "y")]);
         let new = lock(&[("app", "0.2.0", "", ""), ("a", "1.0.1", REGISTRY, "z"), ("c", "1.0.0", REGISTRY, "w")]);
-        let report = compare(&old, &new, &[]);
+        let report = compare(&old, &new, &[]).unwrap();
         assert_eq!(report.changes, ["~ a 1.0.0 -> 1.0.1", "~ app 0.1.0 -> 0.2.0", "- b 1.0.0", "+ c 1.0.0"]);
         assert_eq!(report.problems, [""; 0]);
-        assert_eq!(compare(&old, &old, &[]), Report::default());
+        assert_eq!(compare(&old, &old, &[]).unwrap(), Report::default());
     }
 
     #[test]
@@ -134,7 +221,7 @@ mod tests {
         assert_eq!(problems(&one, &two), ["! a: now compiled in 2 versions, 1.0.0 and 2.0.0"]);
         assert_eq!(problems(&two, &two), [""; 0]);
         assert_eq!(problems(&two, &one), [""; 0]);
-        assert_eq!(compare(&one, &two, &["a".into()]).problems, [""; 0]);
+        assert_eq!(compare(&one, &two, &["a".into()]).unwrap().problems, [""; 0]);
     }
 
     #[test]
@@ -144,6 +231,147 @@ mod tests {
         assert_eq!(problems(&one, &two), [""; 0]);
         let moved = at("git+https://github.com/fork/b?rev=1#1");
         assert_eq!(problems(&one, &moved), ["! b 1.0.0: comes from a new source, git+https://github.com/fork/b"]);
+    }
+
+    /// A package with its dependency entries; no source means one of our own crates.
+    type Entry = (String, String, String, Vec<String>);
+
+    fn p(name: &str, version: &str, source: &str, deps: &[&str]) -> Entry {
+        (name.into(), version.into(), source.into(), deps.iter().map(|d| (*d).to_owned()).collect())
+    }
+
+    fn graph(packages: &[Entry]) -> Lock {
+        let mut text = "version = 4\n".to_owned();
+        for (name, version, source, deps) in packages {
+            text += &format!("[[package]]\nname = '{name}'\nversion = '{version}'\ndependencies = {deps:?}\n");
+            if !source.is_empty() {
+                text += &format!("source = '{source}'\nchecksum = 'x'\n");
+            }
+        }
+        Lock::parse(&text).unwrap()
+    }
+
+    /// The lines for a workspace of `app`, which had no dependencies, and now has `packages`.
+    fn added(packages: &[Entry]) -> Vec<String> {
+        compare(&graph(&[p("app", "0.1.0", "", &[])]), &graph(packages), &[]).unwrap().changes
+    }
+
+    #[test]
+    fn a_dependency_of_our_own_crate_is_direct() {
+        let new = [p("app", "0.1.0", "", &["a"]), p("a", "1.0.0", REGISTRY, &[])];
+        assert_eq!(added(&new), ["+ a 1.0.0 (direct)"]);
+    }
+
+    #[test]
+    fn a_crate_is_via_the_direct_dependency_it_hangs_from() {
+        let new = [
+            p("app", "0.1.0", "", &["a"]),
+            p("a", "1.0.0", REGISTRY, &["b"]),
+            p("b", "1.0.0", REGISTRY, &["c"]),
+            p("c", "1.0.0", REGISTRY, &[]),
+        ];
+        assert_eq!(added(&new), ["+ a 1.0.0 (direct)", "+ b 1.0.0 (via a)", "+ c 1.0.0 (via a)"]);
+    }
+
+    #[test]
+    fn several_direct_dependencies_are_sorted_and_named_once() {
+        let new = [
+            p("app", "0.1.0", "", &["z", "a"]),
+            p("z", "1.0.0", REGISTRY, &["c"]),
+            p("a", "1.0.0", REGISTRY, &["b", "c"]),
+            p("b", "1.0.0", REGISTRY, &["c"]),
+            p("c", "1.0.0", REGISTRY, &[]),
+        ];
+        assert_eq!(added(&new)[2], "+ c 1.0.0 (via a, z)");
+    }
+
+    #[test]
+    fn more_than_three_direct_dependencies_are_counted() {
+        let names = ["a", "b", "c", "d", "e"];
+        let via = |n: usize| {
+            let mut new = vec![p("app", "0.1.0", "", &names[..n]), p("x", "1.0.0", REGISTRY, &[])];
+            new.extend(names[..n].iter().map(|name| p(name, "1.0.0", REGISTRY, &["x"])));
+            added(&new).pop().unwrap()
+        };
+        assert_eq!(via(3), "+ x 1.0.0 (via a, b, c)");
+        assert_eq!(via(4), "+ x 1.0.0 (via a, b, c and 1 more)");
+        assert_eq!(via(5), "+ x 1.0.0 (via a, b, c and 2 more)");
+    }
+
+    #[test]
+    fn each_version_on_a_line_is_annotated_on_its_own() {
+        let new = [
+            p("app", "0.1.0", "", &["a", "x 2.0.0"]),
+            p("a", "1.0.0", REGISTRY, &["x 1.0.0"]),
+            p("x", "1.0.0", REGISTRY, &[]),
+            p("x", "2.0.0", REGISTRY, &[]),
+        ];
+        assert_eq!(added(&new)[1], "+ x 1.0.0 (via a), 2.0.0 (direct)");
+    }
+
+    #[test]
+    fn our_own_crates_and_crates_nothing_reaches_have_no_annotation() {
+        let new = [
+            p("app", "0.1.0", "", &["lib"]),
+            p("lib", "0.1.0", "", &["a"]),
+            p("a", "1.0.0", REGISTRY, &["b"]),
+            p("b", "1.0.0", REGISTRY, &[]),
+            p("orphan", "1.0.0", REGISTRY, &[]),
+        ];
+        assert_eq!(added(&new), ["+ a 1.0.0 (direct)", "+ b 1.0.0 (via a)", "+ lib 0.1.0", "+ orphan 1.0.0"]);
+    }
+
+    #[test]
+    fn an_entry_is_a_name_a_version_or_a_version_and_a_source_without_its_commit() {
+        let git = "git+https://github.com/o/g?rev=1";
+        let new = [
+            p("app", "0.1.0", "", &["a", "b 2.0.0", &format!("g 1.0.0 ({git})")]),
+            p("a", "1.0.0", REGISTRY, &["b 1.0.0", &format!("g 1.0.0 ({REGISTRY})")]),
+            p("b", "1.0.0", REGISTRY, &[]),
+            p("b", "2.0.0", REGISTRY, &[]),
+            p("g", "1.0.0", REGISTRY, &[]),
+            p("g", "1.0.0", &format!("{git}#abc"), &[]),
+        ];
+        let lines = added(&new);
+        assert_eq!(lines[1], "+ b 1.0.0 (via a), 2.0.0 (direct)");
+        assert_eq!(lines[2], "+ g 1.0.0 (direct), 1.0.0 (via a)");
+    }
+
+    #[test]
+    fn an_entry_without_a_source_is_our_own_crate_when_a_published_one_has_the_same_version() {
+        let new = [
+            p("app", "0.1.0", "", &["foo 1.0.0"]),
+            p("foo", "1.0.0", "", &[]),
+            p("foo", "1.0.0", REGISTRY, &[]),
+            p("a", "1.0.0", REGISTRY, &[&format!("foo 1.0.0 ({REGISTRY})")]),
+        ];
+        assert_eq!(added(&new), ["+ a 1.0.0", "+ foo 1.0.0, 1.0.0"], "neither is direct");
+    }
+
+    #[test]
+    fn an_entry_that_matches_nothing_or_several_packages_is_refused() {
+        let refused = |entry: &str| {
+            let new = [p("app", "0.1.0", "", &[entry]), p("b", "1.0.0", REGISTRY, &[]), p("b", "2.0.0", REGISTRY, &[])];
+            compare(&graph(&[]), &graph(&new), &[]).unwrap_err().to_string()
+        };
+        assert_eq!(refused("zz"), "\"zz\", a dependency of app 0.1.0, matches 0 packages");
+        assert_eq!(refused("b 3.0.0"), "\"b 3.0.0\", a dependency of app 0.1.0, matches 0 packages");
+        assert_eq!(refused("b"), "\"b\", a dependency of app 0.1.0, matches 2 packages");
+    }
+
+    #[test]
+    fn a_cycle_ends() {
+        let new = [p("app", "0.1.0", "", &["a"]), p("a", "1.0.0", REGISTRY, &["b"]), p("b", "1.0.0", REGISTRY, &["a"])];
+        assert_eq!(added(&new), ["+ a 1.0.0 (direct)", "+ b 1.0.0 (via a)"]);
+    }
+
+    #[test]
+    fn other_lines_do_not_change() {
+        let old = lock(&[("a", "1.0.0", REGISTRY, "x"), ("b", "1.0.0", REGISTRY, "x"), ("c", "1.0.0", REGISTRY, "x")]);
+        let new = lock(&[("a", "1.0.1", REGISTRY, "x"), ("c", "1.0.0", REGISTRY, "y")]);
+        let report = compare(&old, &new, &[]).unwrap();
+        assert_eq!(report.changes, ["~ a 1.0.0 -> 1.0.1", "- b 1.0.0"]);
+        assert_eq!(report.problems, ["! c 1.0.0: the checksum changed but the version didn't"]);
     }
 
     #[test]

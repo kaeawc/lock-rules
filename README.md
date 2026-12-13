@@ -6,7 +6,7 @@ nothing else: no network, no compiling.
 ```console
 $ lock-rules --base origin/main
 ~ hyper 1.12.0 -> 1.13.1
-+ rand 0.10.0
++ rand 0.10.0 (via hyper)
 ! rand: now compiled in 2 versions, 0.9.2 and 0.10.0
 lock-rules: 2 change(s), 1 problem(s)
 ```
@@ -30,6 +30,7 @@ lock-rules --allow-duplicate syn              # accept a second version of one c
 | Line | Meaning |
 | --- | --- |
 | `+` `-` `~` | Added, removed, changed version |
+| `+ ... (direct)` `(via a, b)` | An added crate is a direct dependency of one of yours, or is reached from the direct ones named; more than three are cut to `and N more` |
 | `! ... the checksum changed but the version didn't` | The same release now has other contents |
 | `! ... now compiled in 2 versions` | The change added a duplicate; ones already there don't count |
 | `! ... comes from a new source` | A registry or git repository the old lockfile didn't use |
@@ -40,12 +41,13 @@ lock-rules --allow-duplicate syn              # accept a second version of one c
 | --- | --- |
 | 0 | Nothing needs a person |
 | 1 | Something does |
-| 2 | Can't compare: no such commit or file, or a lockfile version other than 3 and 4 |
+| 2 | Can't compare: no such commit or file, a lockfile version other than 3 and 4, or a `dependencies` entry in the new lockfile that matches no package or several |
 
 ## Limits
 
 - It doesn't know about advisories, licenses or bans. Keep
   [cargo-deny](https://embarkstudios.github.io/cargo-deny/) on every dependency change.
+- The lockfile doesn't say whether a dependency is for dev, build or one platform, so all of them count when naming what brought a crate in.
 - The first registry or git source in a lockfile that had none isn't reported.
 
 ## License

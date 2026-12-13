@@ -52,7 +52,7 @@ fn run(cli: &Cli) -> anyhow::Result<ExitCode> {
     };
     let old = Lock::parse(&old).with_context(|| format!("{} at {}", cli.lock.display(), cli.base))?;
     let new = Lock::parse(&new).with_context(|| format!("{}", cli.lock.display()))?;
-    let report = compare(&old, &new, &cli.allow_duplicate);
+    let report = compare(&old, &new, &cli.allow_duplicate).with_context(|| format!("{}", cli.lock.display()))?;
     for line in report.changes.iter().chain(&report.problems) {
         println!("{line}");
     }

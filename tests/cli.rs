@@ -37,3 +37,27 @@ fn compares_a_commit_with_the_file_on_disk_or_another_commit() {
     assert_eq!(run(&["--base", "no-such-commit"]).0, Some(2));
     assert_eq!(run(&["--lock", "missing.lock"]).0, Some(2));
 }
+
+#[test]
+fn says_which_dependency_brought_a_crate_in() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("via");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("mkdir");
+    let registry = "registry+https://github.com/rust-lang/crates.io-index";
+    let package = |name: &str, dependencies: &str, source: bool| {
+        let source = if source { format!("source = \"{registry}\"\n") } else { String::new() };
+        format!("[[package]]\nname = \"{name}\"\nversion = \"1.0.0\"\ndependencies = [{dependencies}]\n{source}")
+    };
+    let write = |text: String| std::fs::write(root.join("Cargo.lock"), format!("version = 4\n{text}")).expect("write");
+
+    git(&root, &["init", "-q"]);
+    write(package("app", "", false));
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "one"]);
+    write(package("app", "\"a\"", false) + &package("a", "\"b\"", true) + &package("b", "", true));
+    let out = Command::new(env!("CARGO_BIN_EXE_lock-rules")).current_dir(&root).output().expect("run lock-rules");
+    assert_eq!(
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned()),
+        (Some(0), "+ a 1.0.0 (direct)\n+ b 1.0.0 (via a)\n".into())
+    );
+}
