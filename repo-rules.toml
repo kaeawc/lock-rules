@@ -1,0 +1,28 @@
+# The rules in AGENTS.md that text can check: https://github.com/kaeawc/repo-rules
+
+[[forbid]]
+id = "pure"
+why = "only src/main.rs reads files, runs git or looks at the environment; pass the text in"
+files = ["src/**/*.rs"]
+pattern = '\b(fs|process|env)\s*(::|[,;}])|\b(Command|File)::'   # a path, or a name in a `use` list
+allow = [{ files = "src/main.rs", why = "the one place that does" }]
+
+[[forbid]]
+id = "network"
+why = "answer from the repository alone, with no network"
+files = ["src/**/*.rs"]
+pattern = '\bnet\s*(::|[,;}])|\b(Tcp|Udp)\w+::|"(fetch|pull|clone|ls-remote)"'
+
+[[forbid]]
+id = "tmp"
+why = "tests write only under CARGO_TARGET_TMPDIR"
+files = ["src/**/*.rs", "tests/**/*.rs"]
+pattern = '"(/private)?/(var/)?tmp\b|"TMPDIR"|"CARGO_MANIFEST_DIR"'
+
+[[agree]]
+id = "msrv"
+why = "clippy must lint for the Rust version we promise"
+at = [
+    { file = "Cargo.toml", pattern = '^rust-version = "(.+)"' },
+    { file = "clippy.toml", pattern = '^msrv = "(.+)"' },
+]

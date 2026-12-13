@@ -31,8 +31,8 @@ check that runs on main. Don't grow into cargo-deny: no advisories, licenses or 
 cargo fmt --check && cargo lint && cargo t
 ```
 
-CI also runs `cargo deny`, `cargo shear`, actionlint, zizmor, shellcheck and typos. `ci` is the one check to
-require.
+CI also runs `cargo deny`, `cargo shear`, actionlint, zizmor, shellcheck, typos and `repo-rules check`, which holds
+the rules here that text can check (`repo-rules.toml`). `ci` is the one check to require.
 
 ## Main is red
 
