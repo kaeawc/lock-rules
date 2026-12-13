@@ -37,7 +37,8 @@ cargo fmt --check && cargo lint && cargo t
 
 CI also runs the example in the library's docs (`cargo test --doc`), `cargo semver-checks` on a version that isn't
 released yet, `cargo deny`, `cargo shear`, actionlint, zizmor, shellcheck, typos and `repo-rules check`, which holds
-the rules here that text can check (`repo-rules.toml`). `ci` is the one check to require.
+the rules here that text can check (`repo-rules.toml`). On a pull request that changes the version,
+`release-plan` says whether merging it releases. `ci` is the one check to require.
 
 ## Releasing
 
@@ -46,8 +47,14 @@ Merging a version change publishes it. Do it without asking once the version is 
 
 ## Main is red
 
-The run summary lists the merges it covers. Run the failed test alone at a commit in that range
-until you find the one that broke it, then fix forward:
+The run summary lists the merges it covers. Find the one that broke the test with
+[one-unit](https://github.com/kaeawc/one-unit), then fix forward. Name the test as nextest prints it:
+
+```bash
+one-unit test lock-rules::cli <name> --range <last green sha>..<red sha>
+```
+
+If it passes here at every commit, run it alone in CI, at a commit in that range:
 
 ```bash
 gh workflow run ci.yml -f job=rust -f ref=<full sha> -f test='test(=name)'
