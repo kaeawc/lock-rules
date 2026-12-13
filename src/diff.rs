@@ -38,8 +38,14 @@ pub struct Lock {
     rank: Vec<usize>,
 }
 
+/// The longest name or version of a package, in bytes. A finding repeats the names of others, so without a limit one long
+/// name turned 1 MB into 1.2 GB of text. crates.io allows 64.
+const LONGEST: usize = 128;
+
 impl Lock {
     /// Reads the text of a lockfile, version 3 or 4.
+    ///
+    /// Fails if a package's name or version is longer than 128 bytes: a finding repeats names, and real ones are far shorter.
     ///
     /// Fails if a package's name, version or source holds a control character or `##[`, which could forge output wherever it
     /// is printed. Other text passes, so see the [crate's page](crate) before printing a name.
@@ -52,6 +58,12 @@ impl Lock {
         let mut crates: BTreeMap<String, Versions> = BTreeMap::new();
         let mut by_name: HashMap<String, BTreeMap<String, Vec<usize>>> = HashMap::new();
         for (i, p) in file.package.iter().enumerate() {
+            for (what, text) in [("name", &p.name), ("version", &p.version)] {
+                if text.len() > LONGEST {
+                    let start: String = text.chars().take(20).collect();
+                    return Err(Error(format!("a package's {what} has {} bytes, more than {LONGEST}: {start:?}...", text.len())));
+                }
+            }
             // These are printed: a line break could forge a line, and GitHub obeys `##[command]` anywhere in one.
             for text in [Some(&p.name), Some(&p.version), p.source.as_ref()].into_iter().flatten() {
                 let forged = text.contains(char::is_control) || text.contains("##[");
@@ -367,6 +379,18 @@ mod tests {
         assert_eq!(report.changes, ["~ a 1.0.0 -> 1.0.1", "~ app 0.1.0 -> 0.2.0", "- b 1.0.0", "+ c 1.0.0"]);
         assert_eq!(report.problems, [""; 0]);
         assert_eq!(compare(&old, &old, &[], &[]).unwrap(), Report::default());
+    }
+
+    #[test]
+    fn a_name_or_version_is_refused_over_128_bytes() {
+        let parse = |name: &str, version: &str| {
+            Lock::parse(&format!("version = 4\n[[package]]\nname = '{name}'\nversion = '{version}'\n")).map_err(|e| e.to_string())
+        };
+        assert!(parse(&"a".repeat(128), &"1".repeat(128)).is_ok());
+        let quoted = format!("{:?}...", "é".repeat(20));
+        let long = "é".repeat(50_000);
+        assert_eq!(parse(&long, "1.0.0").unwrap_err(), format!("a package's name has 100000 bytes, more than 128: {quoted}"));
+        assert_eq!(parse("a", &long).unwrap_err(), format!("a package's version has 100000 bytes, more than 128: {quoted}"));
     }
 
     #[test]
