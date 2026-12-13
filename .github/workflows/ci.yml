@@ -43,7 +43,7 @@ jobs:
     steps:
       # The code, the pinned toolchain and the dependencies, at the same time. A cache that fails is a warning. This commit
       # pins the binary of 0.2.0; the release's own tag pins an older one.
-      - uses: kaeawc/ci-setup@1c8b2a2177016a0659cbd1f4195477ceb609ba4c
+      - uses: kaeawc/ci-setup@732b23b2e6dccd7ae8a5092e99941f91b06e0c21 # v0.3.0
         id: setup
         with:
           sha: ${{ inputs.ref }}
