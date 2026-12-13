@@ -66,11 +66,11 @@ fn main() -> ExitCode {
     match run(&cli) {
         Ok(code) => code,
         Err(e) => {
-            let github = cli.github || matches!(cli.command, Some(Sub::Stale { github: true, .. }));
-            if github {
-                eprintln!("::error title=lock-rules::{}", escape(&format!("{e:#}"), false));
+            let reason = harmless(&format!("{e:#}"));
+            if cli.github || matches!(cli.command, Some(Sub::Stale { github: true, .. })) {
+                eprintln!("::error title=lock-rules::{}", escape(&reason, false));
             } else {
-                eprintln!("lock-rules: {e:#}");
+                eprintln!("lock-rules: {reason}");
             }
             ExitCode::from(2)
         }
@@ -129,6 +129,12 @@ fn command(line: &str, lock: &Path) -> String {
         None => ("error", line.strip_prefix("! ").unwrap_or(line)),
     };
     format!("::{level} file={},title=lock-rules::{}", escape(&lock.display().to_string(), true), escape(text, false))
+}
+
+/// An error can quote a broken lockfile: without what a terminal or GitHub would obey, which is `##[command]` anywhere.
+fn harmless(reason: &str) -> String {
+    let plain = |c: char| if c.is_control() && c != '\n' { c.escape_default().to_string() } else { c.to_string() };
+    reason.chars().map(plain).collect::<String>().replace("##[", "## [")
 }
 
 /// GitHub's escapes, the percent first; a property also holds no `:` or `,`.
@@ -190,6 +196,11 @@ mod tests {
             "::warning file=Cargo.lock,title=lock-rules::a: now compiled in 2 versions"
         );
         assert_eq!(command("! a 1.0.0: bad", lock), "::error file=Cargo.lock,title=lock-rules::a 1.0.0: bad");
+    }
+
+    #[test]
+    fn an_error_holds_nothing_to_obey() {
+        assert_eq!(harmless("a\n1 | \u{1b}[0m\r::error::x ###[error]é"), "a\n1 | \\u{1b}[0m\\r::error::x ### [error]é");
     }
 
     #[test]

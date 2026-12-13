@@ -39,9 +39,10 @@ impl Lock {
         ensure!(matches!(file.version, 3 | 4), "lockfile version {} isn't supported (3 and 4 are)", file.version);
         let mut crates: BTreeMap<String, Versions> = BTreeMap::new();
         for p in &file.package {
-            // These are printed: a line break could forge a line of the report. Cargo writes none.
+            // These are printed: a line break could forge a line, and GitHub obeys `##[command]` anywhere in one.
             for text in [Some(&p.name), Some(&p.version), p.source.as_ref()].into_iter().flatten() {
-                ensure!(!text.contains(char::is_control), "package {:?}: control character in {text:?}", p.name);
+                let forged = text.contains(char::is_control) || text.contains("##[");
+                ensure!(!forged, "package {:?}: control character or `##[` in {text:?}", p.name);
             }
             crates.entry(p.name.clone()).or_default().insert((p.version.clone(), p.source.clone()), p.checksum.clone());
         }
@@ -828,10 +829,16 @@ mod tests {
     }
 
     #[test]
-    fn a_control_character_in_a_name_version_or_source_is_refused() {
-        for (field, value) in
-            [("name", "x\\n::error::forged"), ("name", "x\\u001b[0m"), ("name", "x\\ty"), ("version", "1\\n"), ("source", "a\\r")]
-        {
+    fn what_could_forge_output_in_a_name_version_or_source_is_refused() {
+        for (field, value) in [
+            ("name", "x\\n::error::forged"),
+            ("name", "x\\u001b[0m"),
+            ("name", "x\\ty"),
+            ("name", "##[error]x"),
+            ("source", "s##[group]"),
+            ("version", "1\\n"),
+            ("source", "a\\r"),
+        ] {
             let mut package = [("name", "a"), ("version", "1.0.0"), ("source", "s")];
             package.iter_mut().filter(|(f, _)| *f == field).for_each(|p| p.1 = value);
             let text = format!("version = 4\n[[package]]\n{}", package.map(|(f, v)| format!("{f} = \"{v}\"\n")).concat());

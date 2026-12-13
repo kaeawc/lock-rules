@@ -372,3 +372,19 @@ fn a_lockfile_with_a_forged_command_in_a_name_is_refused() {
         assert!(!err.lines().any(|l| l.starts_with("::error::")), "{err}");
     }
 }
+
+#[test]
+fn github_has_no_old_style_command_to_obey() {
+    let root = repo("forged-old", &["a"]);
+    // As a name, and in text that isn't TOML, which the error quotes.
+    for text in
+        ["version = 4\n[[package]]\nname = \"##[stop-commands]x\"\nversion = \"1.0.0\"\n", "version = 4 ##[stop-commands]x\r::error::y"]
+    {
+        std::fs::write(root.join("Cargo.lock"), text).expect("write");
+        for args in [&["--github"][..], &[], &["stale", "--lock", "Cargo.lock", "--with", "missing.lock"]] {
+            let (code, out, err) = lock_rules(&root, args);
+            assert_eq!((code, out.as_str()), (Some(2), ""), "{args:?}");
+            assert!(err.contains("## [stop-commands]x") && !err.contains("##[") && !err.contains('\r'), "{err:?}");
+        }
+    }
+}
