@@ -20,7 +20,23 @@
       "mcp__hive__hive_search_docs",
       "Bash(actionlint)",
       "mcp__hive__hive_read_doc",
-      "Bash(sysctl -n vm.loadavg)"
+      "Bash(sysctl -n vm.loadavg)",
+      "mcp__claude-in-chrome__find",
+      "Bash(command -v *)",
+      "mcp__claude-in-chrome__get_page_text",
+      "mcp__claude-artifacts__guide",
+      "mcp__ccd_session_mgmt__get_session",
+      "Bash(limactl list *)",
+      "mcp__claude-in-chrome__read_page",
+      "mcp__ccd_session_mgmt__search_session_transcripts",
+      "mcp__terminal__read_terminal",
+      "Bash(vm_stat)",
+      "mcp__hive__hive_get_session",
+      "Bash(xcode-select -p)",
+      "Bash(zizmor --offline --quiet --min-severity medium .github/workflows)",
+      "Bash(rustup toolchain list)",
+      "Bash(pmset -g batt)",
+      "Bash(sw_vers -productVersion)"
     ]
   }
 }
