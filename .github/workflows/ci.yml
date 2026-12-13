@@ -43,7 +43,7 @@ jobs:
     steps:
       # The code, the pinned toolchain and the dependencies, at the same time. A cache that fails is a warning. This commit
       # pins the binary of 0.2.0; the release's own tag pins an older one.
-      - uses: kaeawc/ci-setup@732b23b2e6dccd7ae8a5092e99941f91b06e0c21 # v0.3.0
+      - uses: tinkworks/ci-setup@732b23b2e6dccd7ae8a5092e99941f91b06e0c21 # v0.3.0
         id: setup
         with:
           sha: ${{ inputs.ref }}
@@ -136,8 +136,8 @@ jobs:
             tar -xzf "$RUNNER_TEMP/$tool.tar.gz" -C "$RUNNER_TEMP" "$tool"
           done <<'EOF'
           actionlint 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8 rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
-          release-plan 9eaf91dbee7eab8a372df5dcb2712b0709ad530aa943b953a1c7032443326536 kaeawc/release-plan/releases/download/v0.2.1/release-plan-x86_64-unknown-linux-musl-v0.2.1.tar.gz
-          repo-rules 135c6b4ac2f2259aa7c38ecf63c64f6c6be1165672cdca8b7705a201e1c8cb68 kaeawc/repo-rules/releases/download/v0.3.0/repo-rules-x86_64-unknown-linux-musl-v0.3.0.tar.gz
+          release-plan 9eaf91dbee7eab8a372df5dcb2712b0709ad530aa943b953a1c7032443326536 tinkworks/release-plan/releases/download/v0.2.1/release-plan-x86_64-unknown-linux-musl-v0.2.1.tar.gz
+          repo-rules 135c6b4ac2f2259aa7c38ecf63c64f6c6be1165672cdca8b7705a201e1c8cb68 tinkworks/repo-rules/releases/download/v0.3.0/repo-rules-x86_64-unknown-linux-musl-v0.3.0.tar.gz
           EOF
       - run: cargo deny --locked check
       - run: '"$RUNNER_TEMP/repo-rules" check'
@@ -184,4 +184,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
       # On a red main: the merges since the last green run, and the command that reruns each failed test alone.
       - if: failure() && github.workflow == 'CI' && github.event_name == 'push'
-        uses: kaeawc/ci-verdict/red-main@5e673bc63e8ee64567767a04a7ab526a4526e86b
+        uses: tinkworks/ci-verdict/red-main@5e673bc63e8ee64567767a04a7ab526a4526e86b

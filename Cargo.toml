@@ -5,7 +5,7 @@ version = "0.5.1"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/kaeawc/lock-rules"
+repository = "https://github.com/tinkworks/lock-rules"
 include = ["src/**", "README.md", "LICENSE-*"]
 
 [[bin]]

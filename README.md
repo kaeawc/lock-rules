@@ -18,7 +18,7 @@ cargo binstall lock-rules           # a prebuilt binary
 cargo install --locked lock-rules   # from source
 ```
 
-Or unpack `lock-rules-<target>-v<version>.tar.gz` from a [release](https://github.com/kaeawc/lock-rules/releases):
+Or unpack `lock-rules-<target>-v<version>.tar.gz` from a [release](https://github.com/tinkworks/lock-rules/releases):
 Linux (static, x86-64 and ARM) and macOS (Apple silicon), each with a `.sha256`.
 
 ## Use
@@ -120,7 +120,7 @@ quote any part of the lockfile.
 - "Locked in 2 versions" doesn't always mean compiled twice: cargo also locks packages that nothing turns on.
   `cargo tree --workspace --all-features --target all -i num-bigint@0.4.8` prints nothing for one that is never built. With
   `cargo tree` on 18 lockfiles of 9 repositories (2026-12-13), 26 of 259 duplicates are never built in two versions
-  ([which, and the command](https://github.com/kaeawc/lock-rules/issues/40#issuecomment-7672353987)).
+  ([which, and the command](https://github.com/tinkworks/lock-rules/issues/40#issuecomment-7672353987)).
 - The lockfile doesn't say whether a dependency is for dev, build or one platform, so all of them count when naming what brought a crate in.
 - A crate reached only through a `[replace]` isn't explained.
 - In a `pre-merge-commit` hook, git doesn't say yet what is being merged, so it counts as the branch's change. A
