@@ -52,19 +52,53 @@ pub(crate) fn readable<'a>(lines: impl IntoIterator<Item = &'a String>) -> Resul
     if size > MOST { Err(Error(format!("the answer has {size} bytes of text, more than {MOST}"))) } else { Ok(()) }
 }
 
+/// Whether a `{` stands outside every quoted string and comment, where it would open an inline table.
+fn has_inline_table(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(i) = rest.find(['{', '"', '\'', '#']) {
+        let after = &rest[i + 1..];
+        rest = match rest.as_bytes()[i] {
+            b'{' => return true,
+            b'#' => after.find('\n').map_or("", |n| &after[n..]),
+            quote => {
+                let q = quote as char;
+                let triple = after.starts_with([q, q]);
+                let (body, close) = if triple { (&after[2..], q.to_string().repeat(3)) } else { (after, q.to_string()) };
+                let mut skip = 0;
+                loop {
+                    let Some(n) = body[skip..].find([q, '\\']) else { return false };
+                    let at = skip + n;
+                    if body.as_bytes()[at] == b'\\' && q == '"' {
+                        // An escape: the next character can't end the string. A literal string has no escapes.
+                        skip = at + 1 + body[at + 1..].chars().next().map_or(0, char::len_utf8);
+                    } else if body[at..].starts_with(&close) {
+                        // A multi-line string may end in up to two more quotes of its own.
+                        let extra = if triple { body[at + 3..].chars().take_while(|&c| c == q).count().min(2) } else { 0 };
+                        break &body[at + close.len() + extra..];
+                    } else {
+                        skip = at + 1;
+                    }
+                }
+            }
+        };
+    }
+    false
+}
+
 impl Lock {
     /// Reads the text of a lockfile, version 3 or 4.
     ///
-    /// Fails if there is a `{` anywhere. Cargo never writes one, and nested inline tables of 12 KB can overflow the stack of a
-    /// 2 MB thread, which ends the process.
+    /// Fails if there is an inline table, a `{` outside a quoted string. Cargo never writes one, and nested inline tables of
+    /// 12 KB can overflow the stack of a 2 MB thread, which ends the process. A `{` inside a string passes: a version 3
+    /// lockfile writes a git source's branch, tag or rev as it is, so `?branch=a{b}` can occur.
     ///
     /// Fails if a package's name or version is longer than 128 bytes: a finding repeats names, and real ones are far shorter.
     ///
     /// Fails if a package's name, version or source holds a control character or `##[`, which could forge output wherever it
     /// is printed. Other text passes, so see the [crate's page](crate) before printing a name.
     pub fn parse(text: &str) -> Result<Self, Error> {
-        if text.contains('{') {
-            return Err(Error("the lockfile holds a `{`, which cargo never writes".into()));
+        if has_inline_table(text) {
+            return Err(Error("the lockfile holds an inline table (a `{` outside a string), which cargo never writes".into()));
         }
         let file: File = toml::from_str(text).map_err(|e| Error(e.to_string()))?;
         // Versions 1 and 2 keep checksums elsewhere, so a changed one would go unseen.
@@ -409,10 +443,24 @@ mod tests {
             let parse = move || Lock::parse(&text).map(|_| ()).map_err(|e| e.to_string());
             std::thread::Builder::new().stack_size(2 << 20).spawn(parse).unwrap().join().unwrap()
         };
-        assert_eq!(judge(format!("version = 4\nx = {tables}\n")).unwrap_err(), "the lockfile holds a `{`, which cargo never writes");
+        assert!(judge(format!("version = 4\nx = {tables}\n")).unwrap_err().starts_with("the lockfile holds an inline table"));
         // As deep as the parser lets it get without one.
         assert_eq!(judge(format!("version = 4\n[[{}]]\n{} = {arrays}\n", many("a"), many("b"))), Ok(()));
         assert!(judge(format!("version = 4\nx = {}", "[".repeat(100_000))).unwrap_err().contains("recursion"));
+    }
+
+    #[test]
+    fn a_brace_in_a_string_or_comment_is_no_inline_table() {
+        let git = "git+https://github.com/o/r?branch=a{b}#0123456789abcdef0123456789abcdef01234567";
+        let text = format!(
+            "version = 3 # {{\n[[package]]\nname = 'a{{'\nversion = \"1.0.0\"\nsource = \"{git}\"\nchecksum = '''x{{\"'''\n\n\
+             [[package]]\nname = \"b\\\"{{\"\nversion = \"1.0.0\"\n"
+        );
+        let lock = Lock::parse(&text).unwrap();
+        assert_eq!(compare(&Lock::parse("version = 3\n").unwrap(), &lock, &[], &[]).unwrap().changes, ["+ a{ 1.0.0", "+ b\"{ 1.0.0"]);
+        for text in ["x = {}", "x = \"a\" {", "x = '''a''''{", "x = \"\\\\\" {"] {
+            assert!(has_inline_table(text), "{text}");
+        }
     }
 
     #[test]

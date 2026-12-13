@@ -518,3 +518,17 @@ fn checks_every_lockfile_it_is_given() {
         assert!(err.contains(&format!(":./{lost}\n")) && err.lines().count() == 3, "{err}");
     }
 }
+
+#[test]
+fn deeply_nested_inline_tables_are_refused_not_a_crash() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("nested");
+    std::fs::create_dir_all(&root).expect("mkdir");
+    let table = "{a = ".repeat(5000) + "1" + &"}".repeat(5000);
+    std::fs::write(root.join("nested.lock"), format!("version = 4\nx = {table}\n")).expect("write");
+    std::fs::write(root.join("first.lock"), "version = 4\n").expect("write");
+    let args = ["stale", "--lock", "nested.lock", "--with", "first.lock"];
+    let out = Command::new(env!("CARGO_BIN_EXE_lock-rules")).args(args).current_dir(&root).output().expect("run lock-rules");
+    let err = String::from_utf8_lossy(&out.stderr);
+    // A crash of the process has no exit code, so this fails instead of ending the test run.
+    assert!(out.status.code() == Some(2) && err.contains("inline table"), "{:?}: {err}", out.status);
+}
