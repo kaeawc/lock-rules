@@ -212,11 +212,27 @@ fn an_empty_commit_or_an_option_is_an_error() {
     let root = repo("empty", &["a"]);
     commit(&root, &["a", "b"], "add b");
     // git takes a missing side of `...` as HEAD, which would compare HEAD with itself and pass.
-    for args in [&["--base", ""][..], &["--base", "HEAD^", "--head", ""], &["--base=--all"], &["--base", "HEAD^", "--lock", "a\nb"]] {
+    for args in [
+        &["--base", ""][..],
+        &["--base", "HEAD^", "--head", ""],
+        &["--base=--all"],
+        &["--base", "HEAD^", "--head", "HEAD", "--lock", "Cargo.lock\r"],
+    ] {
         let (code, out, err) = lock_rules(&root, args);
         assert!(code == Some(2) && out.is_empty() && !err.is_empty(), "{args:?}: {out}{err}");
     }
     assert_eq!(lock_rules(&root, &["--base", "HEAD^", "--head", ":/add b"]).1, "+ b 1.0.0\n", "a commit by its message");
+}
+
+#[test]
+fn a_commit_whose_message_looks_like_a_range_is_no_merge_base() {
+    let root = repo("range-message", &["a"]);
+    git(&root, &["switch", "-qc", "side"]);
+    commit(&root, &["a", "b"], "side");
+    git(&root, &["switch", "-q", "main"]);
+    git(&root, &["merge", "-q", "--no-ff", "-m", "docs v1...HEAD", "side"]);
+    let (code, out, err) = lock_rules(&root, &["--base", ":/docs v1", "--head", "HEAD^!"]);
+    assert!(code == Some(2) && out.is_empty() && err.contains("rev-parse"), "{out}{err}");
 }
 
 #[test]
@@ -288,6 +304,9 @@ fn a_shallow_clone_compares_only_with_an_ancestor() {
     git(&shallow, &["branch", "docs", "HEAD^"]);
     std::fs::create_dir(shallow.join("docs")).expect("mkdir");
     assert_eq!(lock_rules(&shallow, &["--base", "docs"]).1, "+ b 1.0.0\n", "a branch named like a directory");
+    git(&shallow, &["-c", "tag.gpgsign=false", "tag", "-a", "-m", "old", "old", "HEAD^"]);
+    assert_eq!(lock_rules(&shallow, &["--base", "old"]).1, "+ b 1.0.0\n", "an annotated tag");
+    assert_eq!(lock_rules(&shallow, &["--base", "HEAD", "--head", "old"]).0, Some(0), "the new side is the ancestor");
     let (code, _, err) = lock_rules(&shallow, &["--base", "origin/main"]);
     assert!(code == Some(2) && err.contains("shallow"), "git finds the start, but can't be sure: {err}");
 }

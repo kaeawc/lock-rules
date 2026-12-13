@@ -160,8 +160,12 @@ fn merge_base(base: &str, head: Option<&str>) -> anyhow::Result<(String, String)
     let range = format!("{base}...{new}");
     let out = said(&git(&["rev-parse", "--is-shallow-repository", "--git-path", "MERGE_HEAD", &range, "--"])?)?;
     let lines: Vec<&str> = out.lines().collect();
-    let [shallow, merging, new_tip, base_tip, found @ .., "--"] = &lines[..] else { bail!("git rev-parse {range} printed {out:?}") };
-    let mut found: Vec<String> = found.iter().map(|line| line.trim_start_matches('^').to_owned()).collect();
+    let odd = || format!("git rev-parse {range} printed {out:?}");
+    let [shallow, merging, new_tip, base_tip, found @ .., "--"] = &lines[..] else { bail!(odd()) };
+    // Two commits, then each merge base after a `^`. A side that isn't one commit can print something else.
+    ensure!([new_tip, base_tip].iter().all(|tip| tip.bytes().all(|b| b.is_ascii_hexdigit())), odd());
+    let found: Option<Vec<String>> = found.iter().map(|line| line.strip_prefix('^').map(str::to_owned)).collect();
+    let mut found = found.with_context(odd)?;
     let merging = if head.is_none() && Path::new(merging).exists() { std::fs::read_to_string(merging)? } else { String::new() };
     if !merging.is_empty() {
         let sides: Vec<&str> = [*base_tip, *new_tip].into_iter().chain(merging.lines()).collect();
@@ -172,15 +176,23 @@ fn merge_base(base: &str, head: Option<&str>) -> anyhow::Result<(String, String)
     ensure!(found.len() == 1, "{base} and {new} have several merge bases; give --base the commit to compare with");
     let found = found.remove(0);
     // Missing history can make git answer an older commit, but not when one side is an ancestor of the other.
-    let sure = *shallow != "true" || found == *base_tip || (merging.is_empty() && found == *new_tip);
-    ensure!(sure, "a shallow clone can't tell where {base} and {new} split; fetch the full history");
+    if *shallow == "true" {
+        // A tip can be a tag; this prints its commit.
+        let whole = if merging.is_empty() { &[*base_tip, *new_tip][..] } else { &[*base_tip] };
+        let tips = said(&git(&[&["rev-list", "--no-walk"], whole].concat())?)?;
+        let sure = tips.lines().any(|tip| tip == found);
+        ensure!(sure, "a shallow clone can't tell where {base} and {new} split; fetch the full history");
+    }
     Ok((found, (*new_tip).to_owned()))
 }
 
 /// What `git cat-file --batch` says about the lockfile at each commit.
 fn said_about(mut files: Child, commits: &[&String], lock: &Path) -> anyhow::Result<Vec<u8>> {
+    // git takes one object per line, and drops a carriage return at its end. A path this long names no file, and could
+    // fill the pipe while git waits for us to read.
+    let path = lock.display().to_string();
+    ensure!(!path.contains(['\n', '\r']) && path.len() < 8192, "{path:?} isn't a path git can be asked for");
     let objects: String = commits.iter().map(|commit| object(commit, lock) + "\n").collect();
-    ensure!(objects.lines().count() == commits.len(), "{} holds a line break", lock.display());
     let mut stdin = files.stdin.take().context("git has no input")?;
     stdin.write_all(objects.as_bytes()).context("write to git")?;
     drop(stdin);
