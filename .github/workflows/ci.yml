@@ -43,6 +43,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ inputs.ref }}
+          fetch-depth: 2 # a pull request's merge commit and its base
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -58,6 +59,9 @@ jobs:
       - run: cargo nextest run --locked --cargo-profile ci --profile ci -E "${TEST:-all()}"
         env:
           TEST: ${{ inputs.test }}
+      # This tool on its own lockfile. Not on main: a run there covers several merges.
+      - if: github.event_name == 'pull_request'
+        run: cargo run --locked --quiet --profile ci -- --base HEAD^
 
   # No compiling: dependencies, unused dependencies, workflows, shell, spelling.
   policy:
