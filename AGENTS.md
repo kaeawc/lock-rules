@@ -37,8 +37,8 @@ the rules here that text can check (`repo-rules.toml`). `ci` is the one check to
 
 ## Releasing
 
-Merging a version change publishes it, so it needs the owner's yes first. Read [RELEASING.md](RELEASING.md), which is the
-same in every tool.
+Merging a version change publishes it, so it needs the owner's yes first, unless the version is only faster. Read
+[RELEASING.md](RELEASING.md), which is the same in every tool.
 
 ## Main is red
 
