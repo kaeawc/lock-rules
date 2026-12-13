@@ -48,6 +48,7 @@ lock-rules --allow-duplicate syn              # accept a second version of one c
 - It doesn't know about advisories, licenses or bans. Keep
   [cargo-deny](https://embarkstudios.github.io/cargo-deny/) on every dependency change.
 - The lockfile doesn't say whether a dependency is for dev, build or one platform, so all of them count when naming what brought a crate in.
+- A crate reached only through a `[replace]` isn't explained.
 - The first registry or git source in a lockfile that had none isn't reported.
 
 ## License

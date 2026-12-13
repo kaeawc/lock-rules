@@ -59,7 +59,7 @@ impl Lock {
                 // `name`, `name version` or `name version (source)`, the source without its commit.
                 let mut parts = entry.splitn(3, ' ');
                 let (name, version) = (parts.next().unwrap_or_default(), parts.next());
-                let source = parts.next().map(|s| s.trim_matches(['(', ')']));
+                let source = parts.next().and_then(|s| s.strip_prefix('(')?.strip_suffix(')'));
                 let mut hits: Vec<usize> = by_name
                     .get(name)
                     .into_iter()
@@ -95,9 +95,11 @@ impl Lock {
         let (mut names, mut seen, mut todo) = (BTreeSet::new(), BTreeSet::from([package]), vec![package]);
         while let Some(i) = todo.pop() {
             for &d in &found[i] {
-                if own(d) {
+                if own(d) && !own(i) {
                     names.insert(self.packages[i].name.as_str());
-                } else if seen.insert(d) {
+                }
+                // Past our own crates too: one can patch a crate that a published one depends on.
+                if seen.insert(d) {
                     todo.push(d);
                 }
             }
@@ -286,6 +288,25 @@ mod tests {
     }
 
     #[test]
+    fn a_direct_dependency_above_another_or_above_our_own_crate_is_named() {
+        let above = [
+            p("app", "0.1.0", "", &["a", "z"]),
+            p("z", "1.0.0", REGISTRY, &["a"]),
+            p("a", "1.0.0", REGISTRY, &["c"]),
+            p("c", "1.0.0", REGISTRY, &[]),
+        ];
+        assert_eq!(added(&above)[1], "+ c 1.0.0 (via a, z)");
+        let patched = [
+            p("app", "0.1.0", "", &["z"]),
+            p("z", "1.0.0", REGISTRY, &["foo"]),
+            p("foo", "1.0.0", "", &["b"]),
+            p("b", "1.0.0", REGISTRY, &["c"]),
+            p("c", "1.0.0", REGISTRY, &[]),
+        ];
+        assert_eq!(added(&patched)[1], "+ c 1.0.0 (via b, z)");
+    }
+
+    #[test]
     fn more_than_three_direct_dependencies_are_counted() {
         let names = ["a", "b", "c", "d", "e"];
         let via = |n: usize| {
@@ -335,6 +356,17 @@ mod tests {
         let lines = added(&new);
         assert_eq!(lines[1], "+ b 1.0.0 (via a), 2.0.0 (direct)");
         assert_eq!(lines[2], "+ g 1.0.0 (direct), 1.0.0 (via a)");
+    }
+
+    #[test]
+    fn a_source_may_end_in_a_parenthesis() {
+        let git = "git+https://github.com/o/g?branch=fix(x)";
+        let new = [
+            p("app", "0.1.0", "", &[&format!("g 1.0.0 ({git})")]),
+            p("g", "1.0.0", REGISTRY, &[]),
+            p("g", "1.0.0", &format!("{git}#abc"), &[]),
+        ];
+        assert_eq!(added(&new), ["+ g 1.0.0 (direct), 1.0.0"]);
     }
 
     #[test]
