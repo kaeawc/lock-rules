@@ -71,6 +71,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           version=$(cargo metadata --no-deps --locked --format-version 1 | jq -r '.packages[0].version')
           latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
           if [[ "$latest" == "v$version" ]]; then
@@ -78,7 +79,8 @@ jobs:
             exit 0
           fi
           git fetch --quiet --depth 1 origin "refs/tags/$latest:refs/tags/$latest"
-          if [[ -z "$(git ls-tree "$latest" src/lib.rs)" ]]; then
+          library=$(git ls-tree "$latest" src/lib.rs)
+          if [[ -z "$library" ]]; then
             echo "::notice::$latest has no library: nothing to compare $version with"
             exit 0
           fi
