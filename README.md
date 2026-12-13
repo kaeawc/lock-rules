@@ -109,7 +109,7 @@ quote any part of the lockfile.
 | --- | --- |
 | 0 | Nothing needs a person |
 | 1 | Something does |
-| 2 | Can't compare: no such commit or file, no merge base of `--base` and the new side, several, or a shallow clone that can't tell, a lockfile version other than 3 and 4, or a `dependencies` entry in the new lockfile that matches no package or several. `stale`: such an entry in either lockfile, a version it can't read, no crate of yours in both, several of one name, or one file given twice. Either: a control character or `##[` in a package's name, version or source, which could forge output |
+| 2 | Can't compare: no such commit or file, no merge base of `--base` and the new side, several, or a shallow clone that can't tell, a lockfile version other than 3 and 4, or a `dependencies` entry in the new lockfile that matches no package or several. `stale`: such an entry in either lockfile, a version it can't read, no crate of yours in both, several of one name, or one file given twice. Either: a control character or `##[` in a package's name, version or source, which could forge output, a name or version longer than 128 bytes, or an answer of more than 4 MB |
 
 ## Limits
 
