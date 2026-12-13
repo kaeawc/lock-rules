@@ -519,16 +519,49 @@ fn checks_every_lockfile_it_is_given() {
     }
 }
 
-#[test]
-fn deeply_nested_inline_tables_are_refused_not_a_crash() {
+/// What `stale` says of a lockfile with this text; the process may not crash, so a regression fails here alone.
+fn stale_of(name: &str, text: &str) -> (Option<i32>, String) {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("nested");
     std::fs::create_dir_all(&root).expect("mkdir");
-    let table = "{a = ".repeat(5000) + "1" + &"}".repeat(5000);
-    std::fs::write(root.join("nested.lock"), format!("version = 4\nx = {table}\n")).expect("write");
+    std::fs::write(root.join(format!("{name}.lock")), text).expect("write");
     std::fs::write(root.join("first.lock"), "version = 4\n").expect("write");
-    let args = ["stale", "--lock", "nested.lock", "--with", "first.lock"];
+    let args = ["stale", "--lock", &format!("{name}.lock"), "--with", "first.lock"];
     let out = Command::new(env!("CARGO_BIN_EXE_lock-rules")).args(args).current_dir(&root).output().expect("run lock-rules");
-    let err = String::from_utf8_lossy(&out.stderr);
-    // A crash of the process has no exit code, so this fails instead of ending the test run.
-    assert!(out.status.code() == Some(2) && err.contains("inline table"), "{:?}: {err}", out.status);
+    (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+#[test]
+fn deeply_nested_inline_tables_are_refused_not_a_crash() {
+    let deep = "{a = ".repeat(5000) + "1" + &"}".repeat(5000);
+    // Whatever comes first, a string or comment that ends, or fails to, must not hide the table after it.
+    for (name, before) in [
+        ("plain", ""),
+        ("empty", "x = \"\"\n"),
+        ("empty_literal", "x = ''\n"),
+        ("ml_empty", "x = \"\"\"\"\"\"\n"),
+        ("ml_literal", "x = \'\'\'{\'\'\'\n"),
+        ("ml_basic", "x = \"\"\"{\"\"\"\n"),
+        ("unclosed", "x = \"a\n"),
+        ("unclosed_literal", "x = 'a\n"),
+        ("comment", "# {\n"),
+    ] {
+        let (code, err) = stale_of(name, &format!("version = 4\n{before}y = {deep}\n"));
+        // A crash of the process has no exit code.
+        assert!(code == Some(2) && err.contains("inline table"), "{name}: {code:?} {err}");
+    }
+}
+
+#[test]
+fn a_brace_in_a_string_or_comment_is_no_inline_table() {
+    let git = "git+https://github.com/o/r?branch=a{b}#0123456789abcdef0123456789abcdef01234567";
+    for (name, text) in [
+        ("ends_empty", "version = 4\nx = \"\"".to_string()),
+        ("ends_empty_literal", "version = 4\nx = ''".to_string()),
+        ("comment", "version = 4 # {\n".to_string()),
+        ("ml", "version = 4\nx = \"\"\"{\"\"\"\ny = \'\'\'{\'\'\'\n".to_string()),
+        ("git", format!("version = 3\n[[package]]\nname = \"a\"\nversion = \"1.0.0\"\nsource = \"{git}\"\n")),
+    ] {
+        let (code, err) = stale_of(name, &text);
+        assert!(code.is_some() && !err.contains("inline table") && !err.contains("panicked"), "{name}: {code:?} {err}");
+    }
 }

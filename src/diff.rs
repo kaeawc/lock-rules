@@ -52,37 +52,10 @@ pub(crate) fn readable<'a>(lines: impl IntoIterator<Item = &'a String>) -> Resul
     if size > MOST { Err(Error(format!("the answer has {size} bytes of text, more than {MOST}"))) } else { Ok(()) }
 }
 
-/// Whether a `{` stands outside every quoted string and comment, where it would open an inline table.
+/// Whether an inline table opens anywhere. The lexer is the one `toml` uses, and doesn't recurse: strings and comments
+/// are single tokens, so a `{` inside one is no `{` token. It ends an unclosed string at the line, as `toml` does.
 fn has_inline_table(text: &str) -> bool {
-    let mut rest = text;
-    while let Some(i) = rest.find(['{', '"', '\'', '#']) {
-        let after = &rest[i + 1..];
-        rest = match rest.as_bytes()[i] {
-            b'{' => return true,
-            b'#' => after.find('\n').map_or("", |n| &after[n..]),
-            quote => {
-                let q = quote as char;
-                let triple = after.starts_with([q, q]);
-                let (body, close) = if triple { (&after[2..], q.to_string().repeat(3)) } else { (after, q.to_string()) };
-                let mut skip = 0;
-                loop {
-                    let Some(n) = body[skip..].find([q, '\\']) else { return false };
-                    let at = skip + n;
-                    if body.as_bytes()[at] == b'\\' && q == '"' {
-                        // An escape: the next character can't end the string. A literal string has no escapes.
-                        skip = at + 1 + body[at + 1..].chars().next().map_or(0, char::len_utf8);
-                    } else if body[at..].starts_with(&close) {
-                        // A multi-line string may end in up to two more quotes of its own.
-                        let extra = if triple { body[at + 3..].chars().take_while(|&c| c == q).count().min(2) } else { 0 };
-                        break &body[at + close.len() + extra..];
-                    } else {
-                        skip = at + 1;
-                    }
-                }
-            }
-        };
-    }
-    false
+    toml_parser::Source::new(text).lex().any(|token| token.kind() == toml_parser::lexer::TokenKind::LeftCurlyBracket)
 }
 
 impl Lock {
@@ -458,7 +431,7 @@ mod tests {
         );
         let lock = Lock::parse(&text).unwrap();
         assert_eq!(compare(&Lock::parse("version = 3\n").unwrap(), &lock, &[], &[]).unwrap().changes, ["+ a{ 1.0.0", "+ b\"{ 1.0.0"]);
-        for text in ["x = {}", "x = \"a\" {", "x = '''a''''{", "x = \"\\\\\" {"] {
+        for text in ["x = {}", "x = \"\"\ny = {", "x = ''\ny = {", "x = \"a\ny = {", "x = \"a\" {", "x = '''a''''{", "x = \"\\\\\" {"] {
             assert!(has_inline_table(text), "{text}");
         }
     }
