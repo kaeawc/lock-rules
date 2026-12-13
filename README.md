@@ -14,8 +14,12 @@ lock-rules: 2 change(s), 1 problem(s)
 ## Install
 
 ```bash
+cargo binstall lock-rules     # a prebuilt binary, once the crate is on crates.io
 cargo install --locked --git https://github.com/kaeawc/lock-rules
 ```
+
+Or unpack `lock-rules-<target>-v<version>.tar.gz` from a [release](https://github.com/kaeawc/lock-rules/releases):
+Linux (static, x86-64 and ARM) and macOS (Apple silicon), each with a `.sha256`.
 
 ## Use
 
