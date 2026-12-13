@@ -99,12 +99,36 @@ impl Lock {
 
     /// How a package came in: `direct` if one of our own crates depends on it, else the direct dependencies above it.
     fn via(&self, found: &[Vec<usize>], package: usize) -> Option<String> {
+        let names = self.reach(found, package)?;
+        Some(if names.is_empty() { "direct".into() } else { format!("via {}", cut(&names)) })
+    }
+
+    /// Who holds a package: `direct`, or the crates right above it and the direct dependencies above those.
+    fn holders(&self, found: &[Vec<usize>], package: usize) -> Option<String> {
+        let names = self.reach(found, package)?;
+        if names.is_empty() {
+            return Some("direct".into());
+        }
+        let mut above: Vec<&Package> = found[package].iter().map(|&d| &self.packages[d]).collect();
+        above.sort_by_cached_key(|p| (&p.name, order(&p.version)));
+        // With its version if there are several, as in the lockfile: they are often why this crate has several.
+        let several = |p: &Package| self.crates.get(&p.name).is_some_and(|versions| versions.len() > 1);
+        let mut above: Vec<String> =
+            above.into_iter().map(|p| if several(p) { format!("{} {}", p.name, p.version) } else { p.name.clone() }).collect();
+        above.dedup();
+        let above: Vec<&str> = above.iter().map(String::as_str).collect();
+        let via = format!("via {}", cut(&names));
+        Some(if above == names { via } else { format!("needed by {}, {via}", cut(&above)) })
+    }
+
+    /// `None` if our own crate, or nothing of ours reaches the package; no names if it is direct.
+    fn reach(&self, found: &[Vec<usize>], package: usize) -> Option<Vec<&str>> {
         let own = |i: usize| self.packages[i].source.is_none();
         if own(package) {
             return None;
         }
         if found[package].iter().any(|&d| own(d)) {
-            return Some("direct".into());
+            return Some(vec![]);
         }
         let (mut names, mut seen, mut todo) = (BTreeSet::new(), BTreeSet::from([package]), vec![package]);
         while let Some(i) = todo.pop() {
@@ -118,13 +142,40 @@ impl Lock {
                 }
             }
         }
-        let names: Vec<&str> = names.into_iter().collect();
-        match names.as_slice() {
-            [] => None,
-            [a, b, c, rest @ ..] if !rest.is_empty() => Some(format!("via {a}, {b}, {c} and {} more", rest.len())),
-            names => Some(format!("via {}", names.join(", "))),
-        }
+        (!names.is_empty()).then(|| names.into_iter().collect())
     }
+
+    /// The package with this name, version and source.
+    fn find(&self, name: &str, (version, source): &(String, Option<String>)) -> Option<usize> {
+        self.packages.iter().position(|p| p.name == name && p.version == *version && p.source == *source)
+    }
+}
+
+/// Sorted names, cut after three to `and N more`.
+fn cut(names: &[&str]) -> String {
+    match names {
+        [a, b, c, rest @ ..] if !rest.is_empty() => format!("{a}, {b}, {c} and {} more", rest.len()),
+        names => names.join(", "),
+    }
+}
+
+/// A pre-release identifier: numbers sort before text.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Id {
+    Number(u64),
+    Text(String),
+}
+
+/// Sorts versions by semver precedence; text that isn't one sorts last, by text. Build metadata only breaks ties.
+fn order(version: &str) -> (bool, [u64; 3], bool, Vec<Id>, String) {
+    let (rest, build) = version.split_once('+').unwrap_or((version, ""));
+    let (core, pre) = rest.split_once('-').map_or((rest, None), |(c, p)| (c, Some(p)));
+    let numbers: Vec<u64> = core.split('.').map_while(|n| n.parse().ok()).collect();
+    let (Ok(core), true) = (<[u64; 3]>::try_from(numbers), core.split('.').count() == 3) else {
+        return (true, [0; 3], false, vec![], version.into());
+    };
+    let pre = pre.map_or(vec![], |p| p.split('.').map(|i| i.parse().map_or_else(|_| Id::Text(i.into()), Id::Number)).collect());
+    (false, core, pre.is_empty(), pre, build.into())
 }
 
 /// A source without its commit: an entry in `dependencies` has none.
@@ -169,25 +220,25 @@ pub(crate) fn compare(old: &Lock, new: &Lock, allow_duplicate: &[String], warn: 
     let mut report = Report::default();
     let none = Versions::new();
     let known = old.sources();
+    let label = |name: &str, key: &(String, Option<String>), how: fn(&Lock, &[Vec<usize>], usize) -> Option<String>| match new
+        .find(name, key)
+        .and_then(|i| how(new, &found, i))
+    {
+        Some(how) => format!("{} ({how})", key.0),
+        None => key.0.clone(),
+    };
     let names: BTreeSet<&String> = old.crates.keys().chain(new.crates.keys()).collect();
     for name in names {
         let (was, is) = (old.crates.get(name).unwrap_or(&none), new.crates.get(name).unwrap_or(&none));
-        let gone: Vec<&str> = was.keys().filter(|k| !is.contains_key(*k)).map(|(v, _)| v.as_str()).collect();
-        let came: Vec<&(String, Option<String>)> = is.keys().filter(|k| !was.contains_key(*k)).collect();
+        let mut gone: Vec<&str> = was.keys().filter(|k| !is.contains_key(*k)).map(|(v, _)| v.as_str()).collect();
+        let mut came: Vec<&(String, Option<String>)> = is.keys().filter(|k| !was.contains_key(*k)).collect();
+        gone.sort_by_cached_key(|v| order(v));
+        came.sort_by_cached_key(|(v, _)| order(v));
         let came_versions: Vec<&str> = came.iter().map(|(v, _)| v.as_str()).collect();
         match (gone.as_slice(), came.as_slice()) {
             ([], []) => {}
             ([], came) => {
-                let versions: Vec<String> = came
-                    .iter()
-                    .map(|(version, source)| {
-                        let at = new.packages.iter().position(|p| p.name == *name && p.version == *version && p.source == *source);
-                        match at.and_then(|i| new.via(&found, i)) {
-                            Some(how) => format!("{version} ({how})"),
-                            None => version.clone(),
-                        }
-                    })
-                    .collect();
+                let versions: Vec<String> = came.iter().map(|key| label(name, key, Lock::via)).collect();
                 report.changes.push(format!("+ {name} {}", versions.join(", ")));
             }
             (gone, []) => report.changes.push(format!("- {name} {}", gone.join(", "))),
@@ -207,7 +258,9 @@ pub(crate) fn compare(old: &Lock, new: &Lock, allow_duplicate: &[String], warn: 
             }
         }
         if is.len() > 1 && is.len() > was.len() && !allow_duplicate.contains(name) {
-            let versions: Vec<&str> = is.keys().map(|(v, _)| v.as_str()).collect();
+            let mut keys: Vec<&(String, Option<String>)> = is.keys().collect();
+            keys.sort_by_cached_key(|(v, _)| order(v));
+            let versions: Vec<String> = keys.into_iter().map(|key| label(name, key, Lock::holders)).collect();
             report.flag(warn, Kind::Duplicate, format!("{name}: now compiled in {} versions, {}", is.len(), versions.join(" and ")));
         }
     }
@@ -475,6 +528,132 @@ mod tests {
     fn a_cycle_ends() {
         let new = [p("app", "0.1.0", "", &["a"]), p("a", "1.0.0", REGISTRY, &["b"]), p("b", "1.0.0", REGISTRY, &["a"])];
         assert_eq!(added(&new), ["+ a 1.0.0 (direct)", "+ b 1.0.0 (via a)"]);
+    }
+
+    /// The problems for a workspace of `app` that now has `packages`, where it had none.
+    fn duplicates(packages: &[Entry]) -> Vec<String> {
+        compare(&graph(&[p("app", "0.1.0", "", &[])]), &graph(packages), &[], &[]).unwrap().problems
+    }
+
+    #[test]
+    fn a_duplicate_says_who_holds_each_version() {
+        let new = [
+            p("app", "0.1.0", "", &["top", "x 2.0.0"]),
+            p("top", "1.0.0", REGISTRY, &["mid"]),
+            p("mid", "1.0.0", REGISTRY, &["x 1.0.0"]),
+            p("x", "1.0.0", REGISTRY, &[]),
+            p("x", "2.0.0", REGISTRY, &[]),
+        ];
+        let line = "! x: now compiled in 2 versions, 1.0.0 (needed by mid, via top) and 2.0.0 (direct)";
+        assert_eq!(duplicates(&new), [line]);
+        // The same crates above and below: only `via`.
+        let new = [
+            p("app", "0.1.0", "", &["top", "x 2.0.0"]),
+            p("top", "1.0.0", REGISTRY, &["x 1.0.0"]),
+            p("x", "1.0.0", REGISTRY, &[]),
+            p("x", "2.0.0", REGISTRY, &[]),
+        ];
+        assert_eq!(duplicates(&new), ["! x: now compiled in 2 versions, 1.0.0 (via top) and 2.0.0 (direct)"]);
+    }
+
+    #[test]
+    fn both_lists_are_sorted_and_cut_after_three() {
+        let mut new = vec![
+            p("app", "0.1.0", "", &["t4", "t3", "t2", "t1", "x 2.0.0"]),
+            p("x", "1.0.0", REGISTRY, &[]),
+            p("x", "2.0.0", REGISTRY, &[]),
+        ];
+        for i in (1..=4).rev() {
+            new.push(p(&format!("t{i}"), "1.0.0", REGISTRY, &[&format!("m{i}")]));
+            new.push(p(&format!("m{i}"), "1.0.0", REGISTRY, &["x 1.0.0"]));
+        }
+        let line = "! x: now compiled in 2 versions, 1.0.0 (needed by m1, m2, m3 and 1 more, via t1, t2, t3 and 1 more) and 2.0.0 (direct)";
+        assert_eq!(duplicates(&new), [line]);
+    }
+
+    #[test]
+    fn our_own_crate_a_crate_nothing_reaches_and_two_sources_have_no_holders() {
+        let git = "git+https://github.com/o/x";
+        let new = [p("app", "0.1.0", "", &["x 2.0.0"]), p("x", "1.0.0", "", &[]), p("x", "2.0.0", REGISTRY, &[])];
+        assert_eq!(duplicates(&new), ["! x: now compiled in 2 versions, 1.0.0 and 2.0.0 (direct)"]);
+        let new = [
+            p("app", "0.1.0", "", &["x 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)"]),
+            p("x", "1.0.0", REGISTRY, &[]),
+            p("x", "1.0.0", &format!("{git}#1"), &[]),
+        ];
+        assert_eq!(duplicates(&new), ["! x: now compiled in 2 versions, 1.0.0 and 1.0.0 (direct)"]);
+    }
+
+    #[test]
+    fn a_holder_with_several_versions_is_named_with_its_version() {
+        let new = [
+            p("app", "0.1.0", "", &["u", "t", "x 2.0.0"]),
+            p("t", "1.0.0", REGISTRY, &["m 0.9.0"]),
+            p(
+                "u",
+                "1.0.0",
+                REGISTRY,
+                &["m 0.10.0 (registry+https://github.com/rust-lang/crates.io-index)", "m 0.10.0 (git+https://github.com/o/m)"],
+            ),
+            p("m", "0.10.0", REGISTRY, &["x 1.0.0"]),
+            p("m", "0.10.0", "git+https://github.com/o/m#1", &["x 1.0.0"]),
+            p("m", "0.9.0", REGISTRY, &["x 1.0.0"]),
+            p("x", "1.0.0", REGISTRY, &[]),
+            p("x", "2.0.0", REGISTRY, &[]),
+        ];
+        let lines = [
+            "! m: now compiled in 3 versions, 0.9.0 (via t) and 0.10.0 (via u) and 0.10.0 (via u)",
+            "! x: now compiled in 2 versions, 1.0.0 (needed by m 0.9.0, m 0.10.0, via t, u) and 2.0.0 (direct)",
+        ];
+        assert_eq!(duplicates(&new), lines);
+    }
+
+    #[test]
+    fn a_warned_duplicate_has_the_same_text() {
+        let new = [
+            p("app", "0.1.0", "", &["top"]),
+            p("top", "1.0.0", REGISTRY, &["x 1.0.0"]),
+            p("x", "1.0.0", REGISTRY, &[]),
+            p("x", "2.0.0", REGISTRY, &[]),
+        ];
+        let report = compare(&graph(&[]), &graph(&new), &[], &[Kind::Duplicate]).unwrap();
+        assert_eq!(report.warnings, ["? x: now compiled in 2 versions, 1.0.0 (via top) and 2.0.0"]);
+    }
+
+    fn lines(old: &[&str], new: &[&str]) -> Vec<String> {
+        let at = |versions: &[&str]| graph(&versions.iter().map(|v| p("x", v, REGISTRY, &[])).collect::<Vec<_>>());
+        compare(&at(old), &at(new), &[], &[]).unwrap().changes
+    }
+
+    #[test]
+    fn versions_are_listed_in_version_order() {
+        let new = [
+            "0.100.0",
+            "0.62.2",
+            "1.0.0",
+            "1.0.0-rc.10",
+            "1.0.0-rc.2",
+            "1.0.0-alpha.beta",
+            "1.0.0-alpha.1",
+            "1.0.0-alpha",
+            "1.0.0+b",
+            "1.0.0+a",
+            "1.0",
+            "10.0.0",
+        ];
+        let sorted =
+            "0.62.2, 0.100.0, 1.0.0-alpha, 1.0.0-alpha.1, 1.0.0-alpha.beta, 1.0.0-rc.2, 1.0.0-rc.10, 1.0.0, 1.0.0+a, 1.0.0+b, 10.0.0, 1.0";
+        assert_eq!(lines(&[], &new), [format!("+ x {sorted}")]);
+        assert_eq!(lines(&new, &[]), [format!("- x {sorted}")]);
+        assert_eq!(lines(&["0.100.0", "0.62.2"], &["1.0.0-rc.10", "1.0.0-rc.2"]), ["~ x 0.62.2, 0.100.0 -> 1.0.0-rc.2, 1.0.0-rc.10"]);
+        let report = compare(
+            &graph(&[p("app", "0.1.0", "", &[])]),
+            &graph(&[p("x", "0.100.0", REGISTRY, &[]), p("x", "0.62.2", REGISTRY, &[])]),
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(report.problems, ["! x: now compiled in 2 versions, 0.62.2 and 0.100.0"]);
     }
 
     #[test]
