@@ -37,8 +37,8 @@ cargo fmt --check && cargo lint && cargo t
 
 CI also runs the example in the library's docs (`cargo test --doc`), `cargo semver-checks` on a version that isn't
 released yet, `cargo deny`, `cargo shear`, actionlint, zizmor, shellcheck, typos and `repo-rules check`, which holds
-the rules here that text can check (`repo-rules.toml`). On a pull request, `release-plan` says whether merging it
-releases. `ci` is the one check to require.
+the rules here that text can check (`repo-rules.toml`). On a pull request that changes the version,
+`release-plan` says whether merging it releases. `ci` is the one check to require.
 
 ## Releasing
 

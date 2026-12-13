@@ -42,7 +42,7 @@ jobs:
     timeout-minutes: 10
     steps:
       # The code, the pinned toolchain and the dependencies, at the same time. This commit pins the binary of 0.1.0; the
-      # release's own tag pins none.
+      # release's own tag pins none: kaeawc/ci-setup#5.
       - uses: kaeawc/ci-setup@b4eaa891241a77940739a1e4585c0252018c8d7a
         id: setup
         with:
@@ -97,12 +97,12 @@ jobs:
       - if: github.event_name == 'pull_request'
         run: cargo run --locked --quiet --profile ci -- --base HEAD^ --github
       # Pull requests find what main saved.
-      - if: steps.setup.outputs.toolchain == 'miss'
+      - if: github.event_name == 'push' && steps.setup.outputs.toolchain == 'miss'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.setup.outputs.toolchain-path }}
           key: ${{ steps.setup.outputs.toolchain-key }}
-      - if: contains(fromJSON('["miss", "partial"]'), steps.setup.outputs.deps)
+      - if: github.event_name == 'push' && contains(fromJSON('["miss", "partial"]'), steps.setup.outputs.deps)
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.setup.outputs.deps-path }}
@@ -138,13 +138,15 @@ jobs:
           EOF
       - run: cargo deny --locked check
       - run: '"$RUNNER_TEMP/repo-rules" check'
-      # Merging a version change publishes it, so say so before the merge. Telling takes the tags.
+      # Merging a version change publishes it, so say so before the merge. Telling takes the tags. It doesn't see a
+      # version that is already on main and was never released: kaeawc/release-plan#28.
       - if: github.event_name == 'pull_request'
         run: |
           git diff --quiet HEAD^1 HEAD -- Cargo.toml || git fetch --quiet --unshallow --tags origin
           plan=$("$RUNNER_TEMP/release-plan" pr --branch "$HEAD_REF" --base HEAD^1)
           echo "$plan"
-          if grep -qx 'mode=dry-run' <<<"$plan"; then echo "::notice title=This releases::$(sed -n 's/^why=//p' <<<"$plan")"; fi
+          why=$(sed -n 's/^why=merging this releases: //p' <<<"$plan")
+          if [[ -n "$why" ]]; then echo "::notice title=Merging this releases::$why"; fi
         env:
           HEAD_REF: ${{ github.head_ref }}
       - run: cargo shear
