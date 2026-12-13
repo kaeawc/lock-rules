@@ -60,6 +60,15 @@ fn warns_without_failing() {
     assert_eq!(out, "+ a 2.0.0\n? a: now compiled in 2 versions, 1.0.0 and 2.0.0\n");
     assert_eq!(err, "lock-rules: 1 change(s), 0 problem(s), 1 warning(s)\n");
     assert_eq!(run(&[]).2, "lock-rules: 1 change(s), 1 problem(s)\n");
+    let sourced = |version: &str, source: &str| package(version) + &format!("source = \"{source}\"\n");
+    write(sourced("1.0.0", "git+https://github.com/o/a#1"));
+    git(&root, &["commit", "-qam", "two"]);
+    write(sourced("1.0.0", "git+https://github.com/o/a#1") + &sourced("2.0.0", "git+https://github.com/fork/a#1"));
+    let (code, out, err) = run(&["--warn", "duplicate"]);
+    assert_eq!(code, Some(1), "a warning doesn't hide a problem");
+    let source = "! a 2.0.0: comes from a new source, git+https://github.com/fork/a\n";
+    assert_eq!(out, format!("+ a 2.0.0\n? a: now compiled in 2 versions, 1.0.0 and 2.0.0\n{source}"));
+    assert_eq!(err, "lock-rules: 1 change(s), 1 problem(s), 1 warning(s)\n");
     assert_eq!(run(&["--warn", "nonsense"]).0, Some(2), "an unknown kind is a usage error");
 }
 
