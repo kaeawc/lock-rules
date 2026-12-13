@@ -61,3 +61,39 @@ fn says_which_dependency_brought_a_crate_in() {
         (Some(0), "+ a 1.0.0 (direct)\n+ b 1.0.0 (via a)\n".into())
     );
 }
+
+#[test]
+fn says_where_a_second_lockfile_is_out_of_step() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stale");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("mkdir");
+    let registry = "registry+https://github.com/rust-lang/crates.io-index";
+    let lock = |version: &str, dep: &str| {
+        format!(
+            "version = 4\n[[package]]\nname = \"core\"\nversion = \"0.1.0\"\ndependencies = [\"a\"]\n\
+             [[package]]\nname = \"a\"\nversion = \"{version}\"\nsource = \"{registry}\"\nchecksum = \"x\"\n{dep}"
+        )
+    };
+    std::fs::write(root.join("first.lock"), lock("0.23.1", "")).expect("write");
+    std::fs::write(root.join("same.lock"), lock("0.23.2", "")).expect("write");
+    std::fs::write(root.join("old.lock"), lock("0.22.1", "")).expect("write");
+    std::fs::write(root.join("dangling.lock"), lock("0.23.1", "dependencies = [\"zz\"]\n")).expect("write");
+    std::fs::write(root.join("other.lock"), "version = 4\n[[package]]\nname = \"x\"\nversion = \"1.0.0\"\n").expect("write");
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_lock-rules")).args(args).current_dir(&root).output().expect("run lock-rules");
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let stale = |lock: &str| run(&["stale", "--lock", lock, "--with", "first.lock"]);
+
+    assert_eq!(stale("same.lock"), (Some(0), String::new(), "lock-rules: 1 shared crate(s), 0 problem(s)\n".into()));
+    assert_eq!(
+        stale("old.lock"),
+        (Some(1), "! core: a 0.22.1 here, 0.23.1 in first.lock\n".into(), "lock-rules: 1 shared crate(s), 1 problem(s)\n".into())
+    );
+    assert_eq!(stale("other.lock").0, Some(2), "no shared crate");
+    assert_eq!(stale("dangling.lock").0, Some(2), "an entry that matches nothing");
+    assert_eq!(stale("missing.lock").0, Some(2), "no such file");
+    assert_eq!(run(&["stale", "--lock", "same.lock"]).0, Some(2), "--with is required");
+    assert_eq!(run(&["--base", "HEAD", "stale", "--lock", "a", "--with", "b"]).0, Some(2), "compare flags don't mix with stale");
+    assert_eq!(run(&["--lock", "missing.lock"]).0, Some(2), "the plain form still reads its own flags");
+}

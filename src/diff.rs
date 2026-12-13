@@ -13,11 +13,11 @@ struct File {
 }
 
 #[derive(Deserialize)]
-struct Package {
-    name: String,
-    version: String,
+pub(crate) struct Package {
+    pub(crate) name: String,
+    pub(crate) version: String,
     /// Absent for the workspace's own crates.
-    source: Option<String>,
+    pub(crate) source: Option<String>,
     checksum: Option<String>,
     #[serde(default)]
     dependencies: Vec<String>,
@@ -28,7 +28,7 @@ type Versions = BTreeMap<(String, Option<String>), Option<String>>;
 
 pub(crate) struct Lock {
     crates: BTreeMap<String, Versions>,
-    packages: Vec<Package>,
+    pub(crate) packages: Vec<Package>,
 }
 
 impl Lock {
@@ -47,8 +47,8 @@ impl Lock {
         self.crates.values().flat_map(BTreeMap::keys).filter_map(|(_, source)| source.as_deref()).map(origin).collect()
     }
 
-    /// For each package, the packages that depend on it.
-    fn dependents(&self) -> anyhow::Result<Vec<Vec<usize>>> {
+    /// For each package, the packages it depends on.
+    pub(crate) fn dependencies(&self) -> anyhow::Result<Vec<Vec<usize>>> {
         let mut by_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
         for (i, p) in self.packages.iter().enumerate() {
             by_name.entry(&p.name).or_default().push(i);
@@ -59,7 +59,8 @@ impl Lock {
                 // `name`, `name version` or `name version (source)`, the source without its commit.
                 let mut parts = entry.splitn(3, ' ');
                 let (name, version) = (parts.next().unwrap_or_default(), parts.next());
-                let source = parts.next().and_then(|s| s.strip_prefix('(')?.strip_suffix(')'));
+                // A third part that isn't wrapped in parentheses is no source at all: it matches nothing.
+                let source = parts.next().map(|s| s.strip_prefix('(').and_then(|s| s.strip_suffix(')')));
                 let mut hits: Vec<usize> = by_name
                     .get(name)
                     .into_iter()
@@ -67,7 +68,8 @@ impl Lock {
                     .copied()
                     .filter(|&j| {
                         let q = &self.packages[j];
-                        version.is_none_or(|v| q.version == v) && source.is_none_or(|s| q.source.as_deref().map(no_commit) == Some(s))
+                        version.is_none_or(|v| q.version == v)
+                            && source.is_none_or(|s| s.is_some_and(|s| q.source.as_deref().map(no_commit) == Some(s)))
                     })
                     .collect();
                 // Our own crate and a published one can share a name and version; Cargo leaves ours without a source.
@@ -77,7 +79,18 @@ impl Lock {
                 let [j] = hits.as_slice() else {
                     bail!("{entry:?}, a dependency of {} {}, matches {} packages", p.name, p.version, hits.len());
                 };
-                found[*j].push(i);
+                found[i].push(*j);
+            }
+        }
+        Ok(found)
+    }
+
+    /// For each package, the packages that depend on it.
+    fn dependents(&self) -> anyhow::Result<Vec<Vec<usize>>> {
+        let mut found = vec![Vec::new(); self.packages.len()];
+        for (i, deps) in self.dependencies()?.into_iter().enumerate() {
+            for j in deps {
+                found[j].push(i);
             }
         }
         Ok(found)
@@ -389,6 +402,13 @@ mod tests {
         assert_eq!(refused("zz"), "\"zz\", a dependency of app 0.1.0, matches 0 packages");
         assert_eq!(refused("b 3.0.0"), "\"b 3.0.0\", a dependency of app 0.1.0, matches 0 packages");
         assert_eq!(refused("b"), "\"b\", a dependency of app 0.1.0, matches 2 packages");
+    }
+
+    #[test]
+    fn an_entry_whose_third_part_is_not_in_parentheses_matches_nothing() {
+        let new = [p("app", "0.1.0", "", &["a 1.0.0 x"]), p("a", "1.0.0", REGISTRY, &[])];
+        let err = compare(&graph(&[]), &graph(&new), &[]).unwrap_err().to_string();
+        assert_eq!(err, "\"a 1.0.0 x\", a dependency of app 0.1.0, matches 0 packages");
     }
 
     #[test]
