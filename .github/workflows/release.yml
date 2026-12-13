@@ -5,8 +5,7 @@ name: Release
 # request that touches this file, and a manual run, build everything and publish nothing.
 #
 # Nothing is published unless CI passes at this commit. It runs here, because main's own CI run can
-# be replaced by a newer push's. A fix for a failed release has to touch
-# one of the paths below to release.
+# be replaced by a newer push's. A fix for a failed release has to touch one of the paths below.
 #
 # crates.io uses trusted publishing: no stored token. Trusted publishing can't create a crate, so
 # the first version is published by hand; until then the crates-io job only warns.
