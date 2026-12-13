@@ -297,3 +297,78 @@ fn names_the_duplicates_that_only_other_duplicates_hold_on_one_line() {
     assert_eq!(String::from_utf8_lossy(&out.stderr), "lock-rules: 2 change(s), 2 problem(s)\n");
     assert_eq!(out.status.code(), Some(1));
 }
+
+#[test]
+fn prints_findings_as_github_commands() {
+    let root = repo("github", &["a"]);
+    commit(&root, &["a", "a@2.0.0", "b"], "two");
+    let plain = lock_rules(&root, &["--base", "HEAD^", "--warn", "source"]);
+    let github = lock_rules(&root, &["--base", "HEAD^", "--warn", "source", "--github"]);
+    assert_eq!(plain.0, Some(1));
+    assert_eq!(github.0, plain.0, "same exit code");
+    assert_eq!(github.2, plain.2, "same summary");
+    assert_eq!(plain.1, "+ a 2.0.0\n+ b 1.0.0\n! a: now compiled in 2 versions, 1.0.0 and 2.0.0\n");
+    let error = "::error file=Cargo.lock,title=lock-rules::a: now compiled in 2 versions, 1.0.0 and 2.0.0\n";
+    assert_eq!(github.1, format!("+ a 2.0.0\n+ b 1.0.0\n{error}"));
+
+    // A warning and an error together, the warning first.
+    let registry = "registry+https://github.com/rust-lang/crates.io-index";
+    let lock = |source: &str, checksum: &str| {
+        format!("version = 4\n[[package]]\nname = \"a\"\nversion = \"1.0.0\"\nsource = \"{source}\"\nchecksum = \"{checksum}\"\n")
+    };
+    std::fs::write(root.join("Cargo.lock"), lock(registry, "x")).expect("write");
+    git(&root, &["commit", "-qam", "three"]);
+    let both =
+        format!("{}[[package]]\nname = \"b\"\nversion = \"1.0.0\"\nsource = \"git+https://h/b\"\nchecksum = \"y\"\n", lock(registry, "z"));
+    std::fs::write(root.join("Cargo.lock"), both).expect("write");
+    let (code, out, _) = lock_rules(&root, &["--warn", "source", "--github"]);
+    assert_eq!(code, Some(1));
+    let (warning, error) = (
+        "::warning file=Cargo.lock,title=lock-rules::b 1.0.0: comes from a new source, git+https://h/b",
+        "::error file=Cargo.lock,title=lock-rules::a 1.0.0: the checksum changed but the version didn't",
+    );
+    assert!(out.ends_with(&format!("{warning}\n{error}\n")), "{out}");
+    assert_eq!(lock_rules(&root, &["--warn", "source"]).0, Some(1));
+}
+
+#[test]
+fn stale_prints_github_commands_too() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stale-github");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("mkdir");
+    let lock = |version: &str| format!("version = 4\n[[package]]\nname = \"core\"\nversion = \"{version}\"\n");
+    std::fs::write(root.join("a.lock"), lock("0.1.0")).expect("write");
+    std::fs::write(root.join("b.lock"), lock("0.2.0")).expect("write");
+    let (code, out, err) = lock_rules(&root, &["stale", "--lock", "a.lock", "--with", "b.lock", "--github"]);
+    assert_eq!(code, Some(1));
+    assert_eq!(out, "::error file=a.lock,title=lock-rules::core: version 0.1.0 here, 0.2.0 in b.lock\n");
+    assert_eq!(err, "lock-rules: 1 shared crate(s), 1 problem(s)\n");
+}
+
+#[test]
+fn an_error_is_one_command_on_stderr_with_github() {
+    let root = repo("github-error", &["a"]);
+    let plain = lock_rules(&root, &["--base", "no-such-commit"]);
+    let (code, out, err) = lock_rules(&root, &["--base", "no-such-commit", "--github"]);
+    assert_eq!((plain.0, code, out.as_str()), (Some(2), Some(2), ""));
+    assert!(plain.2.starts_with("lock-rules: ") && !plain.2.contains("::"), "{}", plain.2);
+    assert_eq!(err.lines().count(), 1, "{err}");
+    assert!(err.starts_with("::error title=lock-rules::") && err.contains("no-such-commit"), "{err}");
+    let (_, _, err) = lock_rules(&root, &["stale", "--lock", "missing.lock", "--with", "Cargo.lock", "--github"]);
+    assert!(err.starts_with("::error title=lock-rules::") && err.lines().count() == 1, "{err}");
+}
+
+#[test]
+fn a_lockfile_with_a_forged_command_in_a_name_is_refused() {
+    let root = repo("forged", &["a"]);
+    std::fs::write(root.join("Cargo.lock"), "version = 4\n[[package]]\nname = \"x\\n::error::forged\"\nversion = \"1.0.0\"\n")
+        .expect("write");
+    for args in [&["--github"][..], &[], &["stale", "--lock", "Cargo.lock", "--with", "Cargo.lock", "--github"]] {
+        let (code, out, err) = lock_rules(&root, args);
+        assert_eq!(code, Some(2), "{args:?}");
+        assert!(out.lines().all(|l| !l.starts_with("::")), "{out}");
+        assert!(err.lines().filter(|l| l.starts_with("::")).all(|l| l.starts_with("::error title=lock-rules::")), "{err}");
+        assert!(err.contains(r#""x\n::error::forged""#), "{err}");
+        assert!(!err.lines().any(|l| l.starts_with("::error::")), "{err}");
+    }
+}

@@ -39,6 +39,10 @@ impl Lock {
         ensure!(matches!(file.version, 3 | 4), "lockfile version {} isn't supported (3 and 4 are)", file.version);
         let mut crates: BTreeMap<String, Versions> = BTreeMap::new();
         for p in &file.package {
+            // These are printed: a line break could forge a line of the report. Cargo writes none.
+            for text in [Some(&p.name), Some(&p.version), p.source.as_ref()].into_iter().flatten() {
+                ensure!(!text.contains(char::is_control), "package {:?}: control character in {text:?}", p.name);
+            }
             crates.entry(p.name.clone()).or_default().insert((p.version.clone(), p.source.clone()), p.checksum.clone());
         }
         Ok(Self { crates, packages: file.package })
@@ -821,5 +825,28 @@ mod tests {
         for text in ["", "version = 2\n", "version = 5\n", "not toml"] {
             assert!(Lock::parse(text).is_err(), "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_control_character_in_a_name_version_or_source_is_refused() {
+        for (field, value) in
+            [("name", "x\\n::error::forged"), ("name", "x\\u001b[0m"), ("name", "x\\ty"), ("version", "1\\n"), ("source", "a\\r")]
+        {
+            let mut package = [("name", "a"), ("version", "1.0.0"), ("source", "s")];
+            package.iter_mut().filter(|(f, _)| *f == field).for_each(|p| p.1 = value);
+            let text = format!("version = 4\n[[package]]\n{}", package.map(|(f, v)| format!("{f} = \"{v}\"\n")).concat());
+            let message = format!("{:#}", Lock::parse(&text).err().unwrap_or_else(|| panic!("{field} {value}")));
+            assert!(!message.contains(char::is_control), "{message:?}");
+            let name = if field == "name" { value } else { "a" };
+            assert!(message.contains(&format!("package \"{}", &name[..1])), "names the package: {message}");
+        }
+    }
+
+    #[test]
+    fn ordinary_names_pass_the_control_character_check() {
+        assert!(
+            Lock::parse("version = 4\n[[package]]\nname = \"a-b_c\"\nversion = \"1.0.0-rc.1+b\"\nsource = \"git+https://h/r?x=1#c\"\n")
+                .is_ok()
+        );
     }
 }

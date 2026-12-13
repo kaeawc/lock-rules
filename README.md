@@ -30,6 +30,7 @@ lock-rules --base v1.0.0 --head v1.1.0        # two commits
 lock-rules --lock desktop/Cargo.lock          # another lockfile
 lock-rules --allow-duplicate syn              # accept a second version of one crate
 lock-rules --warn duplicate --warn source     # report those two as warnings, which don't fail
+lock-rules --github                           # findings as GitHub annotations
 lock-rules stale --lock desktop/Cargo.lock --with Cargo.lock   # a second workspace's lockfile against the first
 ```
 
@@ -41,6 +42,18 @@ request's merge commit with `fetch-depth: 2`; anything else needs the full histo
 Use `--warn` where cargo-deny decides duplicates and sources by its own list of exceptions: the change is still shown,
 and the verdict is left to cargo-deny. A changed checksum can't be a warning, and neither can anything `stale` finds.
 `--allow-duplicate` still silences a crate altogether.
+
+`--github`, on the plain command and on `stale`, prints each `?` line as a `warning` and each `!` line as an `error`
+on `--lock`, which GitHub shows on the pull request's checks. Change lines, the summary and the exit codes stay the same,
+and the reason for exit 2 becomes one `::error title=lock-rules::` line on stderr. GitHub shows at most 10 of each kind
+per step; the log has them all.
+
+```console
+$ lock-rules --warn duplicate --github
+~ hyper 1.12.0 -> 1.13.1
+::warning file=Cargo.lock,title=lock-rules::rand: now compiled in 2 versions, 0.9.2 (...) and 0.10.0 (via hyper)
+::error file=Cargo.lock,title=lock-rules::base64 0.22.1: the checksum changed but the version didn't
+```
 
 `stale` takes no other flags and reads both files from disk. For each crate of yours (no `source`) that both
 lockfiles have, it says where `--lock` has fallen behind `--with`.
@@ -69,7 +82,7 @@ compatible one in `F`. `stale` ends with `lock-rules: N shared crate(s), M probl
 | --- | --- |
 | 0 | Nothing needs a person |
 | 1 | Something does |
-| 2 | Can't compare: no such commit or file, no merge base of `--base` and the new side, several, or a shallow clone that can't tell, a lockfile version other than 3 and 4, or a `dependencies` entry in the new lockfile that matches no package or several. `stale`: such an entry in either lockfile, a version it can't read, no crate of yours in both, several of one name, or one file given twice |
+| 2 | Can't compare: no such commit or file, no merge base of `--base` and the new side, several, or a shallow clone that can't tell, a lockfile version other than 3 and 4, or a `dependencies` entry in the new lockfile that matches no package or several. `stale`: such an entry in either lockfile, a version it can't read, no crate of yours in both, several of one name, or one file given twice. Either: a control character in a package's name, version or source |
 
 ## Limits
 

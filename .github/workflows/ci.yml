@@ -63,7 +63,7 @@ jobs:
           TEST: ${{ inputs.test }}
       # This tool on its own lockfile. Not on main: a run there covers several merges.
       - if: github.event_name == 'pull_request'
-        run: cargo run --locked --quiet --profile ci -- --base HEAD^
+        run: cargo run --locked --quiet --profile ci -- --base HEAD^ --github
 
   # No compiling: dependencies, unused dependencies, workflows, shell, spelling.
   policy:
