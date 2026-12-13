@@ -229,10 +229,17 @@ fn a_commit_whose_message_looks_like_a_range_is_no_merge_base() {
     let root = repo("range-message", &["a"]);
     git(&root, &["switch", "-qc", "side"]);
     commit(&root, &["a", "b"], "side");
+    for other in ["one", "two"] {
+        git(&root, &["switch", "-qc", other, "main"]);
+        git(&root, &["commit", "-q", "--allow-empty", "-m", other]);
+    }
     git(&root, &["switch", "-q", "main"]);
     git(&root, &["merge", "-q", "--no-ff", "-m", "docs v1...HEAD", "side"]);
-    let (code, out, err) = lock_rules(&root, &["--base", ":/docs v1", "--head", "HEAD^!"]);
-    assert!(code == Some(2) && out.is_empty() && err.contains("rev-parse"), "{out}{err}");
+    git(&root, &["merge", "-q", "--no-ff", "-m", "docs v2...HEAD", "one", "two"]);
+    for (base, head) in [(":/docs v1", "HEAD^!"), (":/docs v2", "HEAD^@"), (":/start...:/docs v1", "HEAD")] {
+        let (code, out, err) = lock_rules(&root, &["--base", base, "--head", head]);
+        assert!(code == Some(2) && out.is_empty() && !err.contains("change(s)"), "{base} {head}: {out}{err}");
+    }
 }
 
 #[test]

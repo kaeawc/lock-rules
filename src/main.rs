@@ -155,8 +155,9 @@ fn escape(text: &str, property: bool) -> String {
 /// disk, which during a merge also has what is being merged.
 fn merge_base(base: &str, head: Option<&str>) -> anyhow::Result<(String, String)> {
     let new = head.unwrap_or("HEAD");
-    // git reads a missing side as HEAD, and a leading dash as an option.
-    ensure!(!base.is_empty() && !new.is_empty() && !base.starts_with('-'), "{base:?} and {new:?} don't name two commits");
+    // git reads a missing side as HEAD, a leading dash as an option, and splits the range at its first `..`.
+    let plain = !base.is_empty() && !new.is_empty() && !base.starts_with('-') && !base.contains("..");
+    ensure!(plain, "{base:?} and {new:?} don't name two commits");
     let range = format!("{base}...{new}");
     let out = said(&git(&["rev-parse", "--is-shallow-repository", "--git-path", "MERGE_HEAD", &range, "--"])?)?;
     let lines: Vec<&str> = out.lines().collect();
