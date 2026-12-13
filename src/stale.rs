@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Error;
-use crate::diff::Lock;
+use crate::diff::{Lock, readable};
 
 /// What a crate depends on: each dependency's name with its versions, each marked as one of our own or not.
 type Needs<'a> = BTreeMap<&'a str, BTreeSet<(&'a str, bool)>>;
@@ -63,7 +63,7 @@ pub struct Stale {
 /// The problems call the first one `with_name`, as it is given: a line break in it would end up in them.
 ///
 /// Fails if the lockfiles share no crate of yours or have several of one name, if a version can't be read, or if an entry
-/// in a package's `dependencies` matches no package, or several.
+/// in a package's `dependencies` matches no package, or several, or if the problems would hold more than 4 MB of text.
 pub fn stale(lock: &Lock, with: &Lock, with_name: &str) -> Result<Stale, Error> {
     let (here, there) = (own(lock), own(with));
     let (edges, with_edges) = (lock.dependencies()?, with.dependencies()?);
@@ -102,6 +102,7 @@ pub fn stale(lock: &Lock, with: &Lock, with_name: &str) -> Result<Stale, Error> 
     if shared == 0 {
         return Err(Error("no crate of ours is in both lockfiles".into()));
     }
+    readable(&problems)?;
     Ok(Stale { shared, problems })
 }
 
@@ -232,5 +233,22 @@ mod tests {
         let dangling = lock(&[("core", "0.1.0", "", &["zz"])]);
         assert!(stale(&dangling, &a, "x").is_err());
         assert!(stale(&a, &dangling, "x").is_err());
+    }
+
+    #[test]
+    fn more_than_4_mb_of_problems_is_refused() {
+        let text = |major: u8| {
+            let deps: Vec<String> = (0..100).map(|d| format!("d{d}")).collect();
+            let mut text = "version = 4\n".to_owned();
+            for d in &deps {
+                text += &format!("[[package]]\nname = '{d}'\nversion = '{major}.0.0+{}'\nsource = 'r'\n", "x".repeat(100));
+            }
+            for own in 0..500 {
+                text += &format!("[[package]]\nname = '{}{own}'\nversion = '1.0.0'\ndependencies = {deps:?}\n", "n".repeat(100));
+            }
+            Lock::parse(&text).unwrap()
+        };
+        let error = stale(&text(1), &text(2), "F").unwrap_err().to_string();
+        assert!(error.ends_with(" bytes of text, more than 4000000"), "{error}");
     }
 }
