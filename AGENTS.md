@@ -4,10 +4,11 @@ Shows what a change did to Cargo.lock, and fails on the parts that need a person
 
 ## Map
 
-- `src/diff.rs`: parses lockfiles and compares them. No git.
+- `src/lib.rs`: the public API, for tools that call this crate. Text in, answer out: no git, files or printing.
+- `src/diff.rs`: parses lockfiles and compares them.
 - `src/stale.rs`: finds where a second workspace's lockfile is out of step with the first.
-- `src/main.rs`: arguments; finds the merge base and reads lockfiles from commits with git, in two
-  processes side by side, since starting git is most of the run time.
+- `src/main.rs`: the command, a user of the library, and all that clap and anyhow are for. Finds the merge base and
+  reads lockfiles from commits with git, in two processes side by side, since starting git is most of the run time.
 
 It reports only what the change did. A problem that was there before isn't this change's fault, and belongs to a
 check that runs on main. Don't grow into cargo-deny: no advisories, licenses or network.
@@ -22,8 +23,10 @@ check that runs on main. Don't grow into cargo-deny: no advisories, licenses or 
 - A new dependency needs a reason: `default-features = false`, only the features used, one version
   of every crate (`deny.toml`).
 - No `unsafe`.
-- Unit tests live in the module. `tests/cli.rs` runs the built binary. Tests write only under
-  `CARGO_TARGET_TMPDIR`.
+- What is `pub` in the library is a promise. Breaking it needs the middle version number raised; CI compares a new
+  version with the last release.
+- Unit tests live in the module. `tests/cli.rs` runs the built binary, `tests/library.rs` uses only the public API.
+  Tests write only under `CARGO_TARGET_TMPDIR`.
 - A number in the README names the machine, the date and the command that reproduces it.
 
 ## Validate

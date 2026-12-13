@@ -2,9 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::{bail, ensure};
-use clap::ValueEnum;
 use serde::Deserialize;
+
+use crate::Error;
 
 #[derive(Deserialize)]
 struct File {
@@ -13,7 +13,7 @@ struct File {
     package: Vec<Package>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 pub(crate) struct Package {
     pub(crate) name: String,
     pub(crate) version: String,
@@ -27,22 +27,32 @@ pub(crate) struct Package {
 /// Every version of a crate, each with where it comes from and its checksum.
 type Versions = BTreeMap<(String, Option<String>), Option<String>>;
 
-pub(crate) struct Lock {
+/// A parsed `Cargo.lock`.
+#[derive(Debug)]
+pub struct Lock {
     crates: BTreeMap<String, Versions>,
     pub(crate) packages: Vec<Package>,
 }
 
 impl Lock {
-    pub(crate) fn parse(text: &str) -> anyhow::Result<Self> {
-        let file: File = toml::from_str(text)?;
+    /// Reads the text of a lockfile, version 3 or 4.
+    ///
+    /// Fails if a package's name, version or source holds a control character or `##[`: both could forge a line of output
+    /// where a report is printed.
+    pub fn parse(text: &str) -> Result<Self, Error> {
+        let file: File = toml::from_str(text).map_err(|e| Error(e.to_string()))?;
         // Versions 1 and 2 keep checksums elsewhere, so a changed one would go unseen.
-        ensure!(matches!(file.version, 3 | 4), "lockfile version {} isn't supported (3 and 4 are)", file.version);
+        if !matches!(file.version, 3 | 4) {
+            return Err(Error(format!("lockfile version {} isn't supported (3 and 4 are)", file.version)));
+        }
         let mut crates: BTreeMap<String, Versions> = BTreeMap::new();
         for p in &file.package {
             // These are printed: a line break could forge a line, and GitHub obeys `##[command]` anywhere in one.
             for text in [Some(&p.name), Some(&p.version), p.source.as_ref()].into_iter().flatten() {
                 let forged = text.contains(char::is_control) || text.contains("##[");
-                ensure!(!forged, "package {:?}: {text:?} holds a control character or a GitHub command", p.name);
+                if forged {
+                    return Err(Error(format!("package {:?}: {text:?} holds a control character or a GitHub command", p.name)));
+                }
             }
             crates.entry(p.name.clone()).or_default().insert((p.version.clone(), p.source.clone()), p.checksum.clone());
         }
@@ -54,7 +64,7 @@ impl Lock {
     }
 
     /// For each package, the packages it depends on.
-    pub(crate) fn dependencies(&self) -> anyhow::Result<Vec<Vec<usize>>> {
+    pub(crate) fn dependencies(&self) -> Result<Vec<Vec<usize>>, Error> {
         let mut by_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
         for (i, p) in self.packages.iter().enumerate() {
             by_name.entry(&p.name).or_default().push(i);
@@ -83,7 +93,8 @@ impl Lock {
                     hits.retain(|&j| self.packages[j].source.is_none());
                 }
                 let [j] = hits.as_slice() else {
-                    bail!("{entry:?}, a dependency of {} {}, matches {} packages", p.name, p.version, hits.len());
+                    let n = hits.len();
+                    return Err(Error(format!("{entry:?}, a dependency of {} {}, matches {n} packages", p.name, p.version)));
                 };
                 found[i].push(*j);
             }
@@ -92,7 +103,7 @@ impl Lock {
     }
 
     /// For each package, the packages that depend on it.
-    fn dependents(&self) -> anyhow::Result<Vec<Vec<usize>>> {
+    fn dependents(&self) -> Result<Vec<Vec<usize>>, Error> {
         let mut found = vec![Vec::new(); self.packages.len()];
         for (i, deps) in self.dependencies()?.into_iter().enumerate() {
             for j in deps {
@@ -219,33 +230,41 @@ fn origin(source: &str) -> &str {
 }
 
 /// A finding that can be reported without failing.
-#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub(crate) enum Kind {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Kind {
     /// A crate that is now compiled in more versions.
     Duplicate,
     /// A package from a source the old lockfile didn't use.
     Source,
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct Report {
-    pub(crate) changes: Vec<String>,
-    pub(crate) warnings: Vec<String>,
-    pub(crate) problems: Vec<String>,
+/// What [`compare`] found. Each entry is one line of text.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Report {
+    /// What the change did, by crate name: `+ a 1.0.0` was added, `- a 1.0.0` removed, `~ a 1.0.0 -> 1.0.1` changed.
+    pub changes: Vec<String>,
+    /// Findings of a [`Kind`] that the caller wanted as warnings.
+    pub warnings: Vec<String>,
+    /// Findings that need a person.
+    pub problems: Vec<String>,
 }
 
 impl Report {
     /// A warning if `kind` is one of `warn`, else a problem.
     fn flag(&mut self, warn: &[Kind], kind: Kind, line: String) {
-        if warn.contains(&kind) {
-            self.warnings.push(format!("? {line}"));
-        } else {
-            self.problems.push(format!("! {line}"));
-        }
+        if warn.contains(&kind) { &mut self.warnings } else { &mut self.problems }.push(line);
     }
 }
 
-pub(crate) fn compare(old: &Lock, new: &Lock, allow_duplicate: &[String], warn: &[Kind]) -> anyhow::Result<Report> {
+/// What changed from `old` to `new`, and which parts need a person. What `old` already had isn't reported.
+///
+/// More versions of a crate in `allow_duplicate` are accepted. Findings of a kind in `warn` become warnings; a checksum
+/// that changed without the version is always a problem.
+///
+/// Fails if an entry in a package's `dependencies` in `new` matches no package, or several.
+pub fn compare(old: &Lock, new: &Lock, allow_duplicate: &[String], warn: &[Kind]) -> Result<Report, Error> {
     let found = new.dependents()?;
     let mut report = Report::default();
     let none = Versions::new();
@@ -289,7 +308,7 @@ pub(crate) fn compare(old: &Lock, new: &Lock, allow_duplicate: &[String], warn: 
             if let Some(before) = was.get(&(version.clone(), source.clone()))
                 && before != checksum
             {
-                report.problems.push(format!("! {name} {version}: the checksum changed but the version didn't"));
+                report.problems.push(format!("{name} {version}: the checksum changed but the version didn't"));
             }
             if let Some(source) = source.as_deref().map(origin)
                 && !known.contains(source)
@@ -348,7 +367,7 @@ mod tests {
     #[test]
     fn a_checksum_that_changes_alone_is_a_problem() {
         let (old, new) = (lock(&[("a", "1.0.0", REGISTRY, "x")]), lock(&[("a", "1.0.0", REGISTRY, "y")]));
-        assert_eq!(problems(&old, &new), ["! a 1.0.0: the checksum changed but the version didn't"]);
+        assert_eq!(problems(&old, &new), ["a 1.0.0: the checksum changed but the version didn't"]);
     }
 
     fn warned(old: &Lock, new: &Lock, warn: &[Kind]) -> Report {
@@ -363,21 +382,21 @@ mod tests {
         let dup = "a: now compiled in 2 versions, 1.0.0 and 2.0.0";
         let src = "b 1.0.0: comes from a new source, git+https://github.com/fork/b";
         let both = warned(&old, &new, &[]);
-        assert_eq!(both.problems, [format!("! {dup}"), format!("! {src}")]);
+        assert_eq!(both.problems, [dup, src]);
         assert_eq!(both.warnings, [""; 0]);
         let d = warned(&old, &new, &[Kind::Duplicate]);
-        assert_eq!((d.warnings, d.problems), ([format!("? {dup}")].into(), [format!("! {src}")].into()));
+        assert_eq!((d.warnings, d.problems), (vec![dup.to_owned()], vec![src.to_owned()]));
         let s = warned(&old, &new, &[Kind::Source]);
-        assert_eq!((s.warnings, s.problems), ([format!("? {src}")].into(), [format!("! {dup}")].into()));
+        assert_eq!((s.warnings, s.problems), (vec![src.to_owned()], vec![dup.to_owned()]));
         let all = warned(&old, &new, &[Kind::Duplicate, Kind::Source]);
-        assert_eq!((all.warnings, all.problems), ([format!("? {dup}"), format!("? {src}")].into(), vec![]));
+        assert_eq!((all.warnings, all.problems), (vec![dup.to_owned(), src.to_owned()], vec![]));
     }
 
     #[test]
     fn a_checksum_change_stays_a_problem_with_every_kind_warned() {
         let (old, new) = (lock(&[("a", "1.0.0", REGISTRY, "x")]), lock(&[("a", "1.0.0", REGISTRY, "y")]));
         let report = warned(&old, &new, &[Kind::Duplicate, Kind::Source]);
-        assert_eq!(report.problems, ["! a 1.0.0: the checksum changed but the version didn't"]);
+        assert_eq!(report.problems, ["a 1.0.0: the checksum changed but the version didn't"]);
         assert_eq!(report.warnings, [""; 0]);
     }
 
@@ -393,7 +412,7 @@ mod tests {
     fn only_a_new_duplicate_is_a_problem() {
         let one = lock(&[("a", "1.0.0", REGISTRY, "x")]);
         let two = lock(&[("a", "1.0.0", REGISTRY, "x"), ("a", "2.0.0", REGISTRY, "y")]);
-        assert_eq!(problems(&one, &two), ["! a: now compiled in 2 versions, 1.0.0 and 2.0.0"]);
+        assert_eq!(problems(&one, &two), ["a: now compiled in 2 versions, 1.0.0 and 2.0.0"]);
         assert_eq!(problems(&two, &two), [""; 0]);
         assert_eq!(problems(&two, &one), [""; 0]);
         assert_eq!(compare(&one, &two, &["a".into()], &[]).unwrap().problems, [""; 0]);
@@ -405,7 +424,7 @@ mod tests {
         let (one, two) = (at("git+https://github.com/o/b?rev=1#1"), at("git+https://github.com/o/b?rev=2#2"));
         assert_eq!(problems(&one, &two), [""; 0]);
         let moved = at("git+https://github.com/fork/b?rev=1#1");
-        assert_eq!(problems(&one, &moved), ["! b 1.0.0: comes from a new source, git+https://github.com/fork/b"]);
+        assert_eq!(problems(&one, &moved), ["b 1.0.0: comes from a new source, git+https://github.com/fork/b"]);
     }
 
     /// A package with its dependency entries; no source means one of our own crates.
@@ -591,7 +610,7 @@ mod tests {
             p("x", "1.0.0", REGISTRY, &[]),
             p("x", "2.0.0", REGISTRY, &[]),
         ];
-        let line = "! x: now compiled in 2 versions, 1.0.0 (needed by mid, via top) and 2.0.0 (direct)";
+        let line = "x: now compiled in 2 versions, 1.0.0 (needed by mid, via top) and 2.0.0 (direct)";
         assert_eq!(duplicates(&new), [line]);
         // The same crates above and below: only `via`.
         let new = [
@@ -600,7 +619,7 @@ mod tests {
             p("x", "1.0.0", REGISTRY, &[]),
             p("x", "2.0.0", REGISTRY, &[]),
         ];
-        assert_eq!(duplicates(&new), ["! x: now compiled in 2 versions, 1.0.0 (via top) and 2.0.0 (direct)"]);
+        assert_eq!(duplicates(&new), ["x: now compiled in 2 versions, 1.0.0 (via top) and 2.0.0 (direct)"]);
     }
 
     #[test]
@@ -614,7 +633,7 @@ mod tests {
             new.push(p(&format!("t{i}"), "1.0.0", REGISTRY, &[&format!("m{i}")]));
             new.push(p(&format!("m{i}"), "1.0.0", REGISTRY, &["x 1.0.0"]));
         }
-        let line = "! x: now compiled in 2 versions, 1.0.0 (needed by m1, m2, m3 and 1 more, via t1, t2, t3 and 1 more) and 2.0.0 (direct)";
+        let line = "x: now compiled in 2 versions, 1.0.0 (needed by m1, m2, m3 and 1 more, via t1, t2, t3 and 1 more) and 2.0.0 (direct)";
         assert_eq!(duplicates(&new), [line]);
     }
 
@@ -622,13 +641,13 @@ mod tests {
     fn our_own_crate_a_crate_nothing_reaches_and_two_sources_have_no_holders() {
         let git = "git+https://github.com/o/x";
         let new = [p("app", "0.1.0", "", &["x 2.0.0"]), p("x", "1.0.0", "", &[]), p("x", "2.0.0", REGISTRY, &[])];
-        assert_eq!(duplicates(&new), ["! x: now compiled in 2 versions, 1.0.0 and 2.0.0 (direct)"]);
+        assert_eq!(duplicates(&new), ["x: now compiled in 2 versions, 1.0.0 and 2.0.0 (direct)"]);
         let new = [
             p("app", "0.1.0", "", &["x 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)"]),
             p("x", "1.0.0", REGISTRY, &[]),
             p("x", "1.0.0", &format!("{git}#1"), &[]),
         ];
-        assert_eq!(duplicates(&new), ["! x: now compiled in 2 versions, 1.0.0 and 1.0.0 (direct)"]);
+        assert_eq!(duplicates(&new), ["x: now compiled in 2 versions, 1.0.0 and 1.0.0 (direct)"]);
     }
 
     #[test]
@@ -649,8 +668,8 @@ mod tests {
             p("x", "2.0.0", REGISTRY, &[]),
         ];
         let lines = [
-            "! m: now compiled in 3 versions, 0.9.0 (via t) and 0.10.0 (via u) and 0.10.0 (via u)",
-            "! x: now compiled in 2 versions, 1.0.0 (needed by m 0.9.0, m 0.10.0, via t, u) and 2.0.0 (direct)",
+            "m: now compiled in 3 versions, 0.9.0 (via t) and 0.10.0 (via u) and 0.10.0 (via u)",
+            "x: now compiled in 2 versions, 1.0.0 (needed by m 0.9.0, m 0.10.0, via t, u) and 2.0.0 (direct)",
         ];
         assert_eq!(duplicates(&new), lines);
     }
@@ -664,10 +683,10 @@ mod tests {
             p("x", "2.0.0", REGISTRY, &[]),
         ];
         let report = compare(&graph(&[]), &graph(&new), &[], &[Kind::Duplicate]).unwrap();
-        assert_eq!(report.warnings, ["? x: now compiled in 2 versions, 1.0.0 (via top) and 2.0.0"]);
+        assert_eq!(report.warnings, ["x: now compiled in 2 versions, 1.0.0 (via top) and 2.0.0"]);
     }
 
-    const GROUP: &str = "! held only by the duplicates above, and also in several versions";
+    const GROUP: &str = "held only by the duplicates above, and also in several versions";
 
     /// Two versions of a crate, each with its own dependency entries.
     fn two(name: &str, one: &[&str], two: &[&str]) -> Vec<Entry> {
@@ -689,7 +708,7 @@ mod tests {
         ]
         .concat();
         let lines = duplicates(&new);
-        assert_eq!(lines[0], "! r: now compiled in 2 versions, 1.0.0 (direct) and 2.0.0 (direct)");
+        assert_eq!(lines[0], "r: now compiled in 2 versions, 1.0.0 (direct) and 2.0.0 (direct)");
         assert_eq!(lines[1..], [format!("{GROUP}: c, g")]);
     }
 
@@ -702,7 +721,7 @@ mod tests {
             two("c", &[], &[]),
         ]
         .concat();
-        assert_eq!(heads(&duplicates(&new)), ["! q", "! r", &format!("{GROUP}: c")]);
+        assert_eq!(heads(&duplicates(&new)), ["q", "r", &format!("{GROUP}: c")]);
     }
 
     #[test]
@@ -713,13 +732,13 @@ mod tests {
             two("c", &[], &[]),
         ]
         .concat();
-        assert_eq!(heads(&duplicates(&new)), ["! c", "! r"]);
+        assert_eq!(heads(&duplicates(&new)), ["c", "r"]);
     }
 
     #[test]
     fn a_crate_with_a_version_nothing_holds_keeps_its_line() {
         let new = [vec![p("app", "0.1.0", "", &["r 1.0.0", "r 2.0.0"])], two("r", &["c 1.0.0"], &[]), two("c", &[], &[])].concat();
-        assert_eq!(heads(&duplicates(&new)), ["! c", "! r"]);
+        assert_eq!(heads(&duplicates(&new)), ["c", "r"]);
     }
 
     #[test]
@@ -729,8 +748,8 @@ mod tests {
         let new = graph(&tree());
         let before = graph(&[vec![p("app", "0.1.0", "", &[])], two("r", &[], &[])].concat());
         let problems = |old: &Lock, allow: &[String]| heads(&compare(old, &new, allow, &[]).unwrap().problems).join(" ");
-        assert_eq!(problems(&before, &[]), "! c", "r was a duplicate before");
-        assert_eq!(problems(&graph(&[]), &["r".into()]), "! c", "r is allowed");
+        assert_eq!(problems(&before, &[]), "c", "r was a duplicate before");
+        assert_eq!(problems(&graph(&[]), &["r".into()]), "c", "r is allowed");
     }
 
     #[test]
@@ -742,15 +761,15 @@ mod tests {
             two("d", &[], &[]),
         ]
         .concat();
-        assert_eq!(heads(&duplicates(&new)), ["! a", "! b", "! d"]);
+        assert_eq!(heads(&duplicates(&new)), ["a", "b", "d"]);
     }
 
     #[test]
     fn a_crate_on_its_own_older_version_keeps_its_line() {
         let new = [vec![p("app", "0.1.0", "", &["x 2.0.0"])], two("x", &[], &["x 1.0.0"])].concat();
-        assert_eq!(heads(&duplicates(&new)), ["! x"]);
+        assert_eq!(heads(&duplicates(&new)), ["x"]);
         let new = [vec![p("app", "0.1.0", "", &[])], two("x", &["x 2.0.0"], &["x 1.0.0"])].concat();
-        assert_eq!(heads(&duplicates(&new)), ["! x"]);
+        assert_eq!(heads(&duplicates(&new)), ["x"]);
     }
 
     #[test]
@@ -759,7 +778,7 @@ mod tests {
         let report = compare(&graph(&[]), &graph(&new), &[], &[Kind::Duplicate]).unwrap();
         assert_eq!(report.problems, [""; 0]);
         assert_eq!(report.warnings.len(), 2);
-        assert_eq!(report.warnings[1], format!("?{}: c", &GROUP[1..]));
+        assert_eq!(report.warnings[1], format!("{GROUP}: c"));
     }
 
     #[test]
@@ -809,7 +828,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        assert_eq!(report.problems, ["! x: now compiled in 2 versions, 0.62.2 and 0.100.0"]);
+        assert_eq!(report.problems, ["x: now compiled in 2 versions, 0.62.2 and 0.100.0"]);
     }
 
     #[test]
@@ -818,7 +837,7 @@ mod tests {
         let new = lock(&[("a", "1.0.1", REGISTRY, "x"), ("c", "1.0.0", REGISTRY, "y")]);
         let report = compare(&old, &new, &[], &[]).unwrap();
         assert_eq!(report.changes, ["~ a 1.0.0 -> 1.0.1", "- b 1.0.0"]);
-        assert_eq!(report.problems, ["! c 1.0.0: the checksum changed but the version didn't"]);
+        assert_eq!(report.problems, ["c 1.0.0: the checksum changed but the version didn't"]);
     }
 
     #[test]
