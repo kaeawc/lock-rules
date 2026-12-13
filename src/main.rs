@@ -1,25 +1,30 @@
 //! Shows what a change did to Cargo.lock, and fails on the parts that need a person.
 
 mod diff;
+mod stale;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use anyhow::{Context, ensure};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 
 use diff::{Lock, compare};
+use stale::stale;
 
 #[derive(Parser)]
 #[command(
     name = "lock-rules",
     version,
+    args_conflicts_with_subcommands = true,
     about,
     after_help = "Fails when a package's checksum changes without its version, when a crate gains another \
                   version, and when a package comes from a source the old lockfile didn't use.\n\n\
                   Exit codes: 0 nothing needs a person, 1 something does, 2 can't compare."
 )]
 struct Cli {
+    #[command(subcommand)]
+    command: Option<Sub>,
     /// The commit to compare with.
     #[arg(long, default_value = "HEAD")]
     base: String,
@@ -34,6 +39,19 @@ struct Cli {
     allow_duplicate: Vec<String>,
 }
 
+#[derive(Subcommand)]
+enum Sub {
+    /// Where a second workspace's lockfile is out of step with the first.
+    Stale {
+        /// The second workspace's lockfile, which should follow the first.
+        #[arg(long)]
+        lock: PathBuf,
+        /// The first workspace's lockfile.
+        #[arg(long)]
+        with: PathBuf,
+    },
+}
+
 fn main() -> ExitCode {
     match run(&Cli::parse()) {
         Ok(code) => code,
@@ -45,6 +63,29 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: &Cli) -> anyhow::Result<ExitCode> {
+    match &cli.command {
+        Some(Sub::Stale { lock, with }) => check_stale(lock, with),
+        None => check_change(cli),
+    }
+}
+
+fn check_stale(lock: &Path, with: &Path) -> anyhow::Result<ExitCode> {
+    let read = |path: &Path| -> anyhow::Result<Lock> {
+        let text = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+        Lock::parse(&text).with_context(|| format!("{}", path.display()))
+    };
+    let (here, there) = (read(lock)?, read(with)?);
+    ensure!(lock.canonicalize()? != with.canonicalize()?, "--lock and --with are the same file, {}", lock.display());
+    let (shared, problems) =
+        stale(&here, &there, &with.display().to_string()).with_context(|| format!("{} and {}", lock.display(), with.display()))?;
+    for line in &problems {
+        println!("{line}");
+    }
+    eprintln!("lock-rules: {shared} shared crate(s), {} problem(s)", problems.len());
+    Ok(if problems.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) })
+}
+
+fn check_change(cli: &Cli) -> anyhow::Result<ExitCode> {
     let old = at_commit(&cli.base, &cli.lock)?;
     let new = match &cli.head {
         Some(head) => at_commit(head, &cli.lock)?,

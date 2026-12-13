@@ -1,0 +1,198 @@
+//! Finds where a second workspace's lockfile is out of step with the first.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use anyhow::{anyhow, bail, ensure};
+
+use crate::diff::Lock;
+
+/// What a crate depends on: each dependency's name with its versions, and whether one of them is our own.
+type Needs<'a> = BTreeMap<&'a str, (BTreeSet<&'a str>, bool)>;
+
+fn needs<'a>(lock: &'a Lock, edges: &[Vec<usize>], package: usize) -> Needs<'a> {
+    let mut found = Needs::new();
+    for &j in &edges[package] {
+        let q = &lock.packages[j];
+        let (versions, own) = found.entry(q.name.as_str()).or_default();
+        versions.insert(q.version.as_str());
+        *own |= q.source.is_none();
+    }
+    found
+}
+
+fn own(lock: &Lock) -> BTreeMap<&str, Vec<usize>> {
+    let mut found: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, p) in lock.packages.iter().enumerate().filter(|(_, p)| p.source.is_none()) {
+        found.entry(&p.name).or_default().push(i);
+    }
+    found
+}
+
+/// Cargo's caret rule: versions with the same key are compatible. A pre-release counts as its release:
+/// `1.0.0-rc.1` in a manifest accepts both `1.0.0-rc.2` and `1.0.0`.
+fn class(version: &str) -> anyhow::Result<String> {
+    let numbers = version.split(['+', '-']).next().unwrap_or(version);
+    let parts: Vec<u64> =
+        numbers.split('.').map(str::parse).collect::<Result<_, _>>().map_err(|_| anyhow!("{version:?} isn't a version"))?;
+    let [major, minor, patch] = parts[..] else { bail!("{version:?} isn't a version") };
+    Ok(match (major, minor) {
+        (0, 0) => format!("0.0.{patch}"),
+        (0, _) => format!("0.{minor}"),
+        _ => major.to_string(),
+    })
+}
+
+fn classes(versions: &BTreeSet<&str>) -> anyhow::Result<BTreeSet<String>> {
+    versions.iter().map(|v| class(v)).collect()
+}
+
+/// The number of crates of ours that both lockfiles have, and where `lock` is out of step with `with`.
+pub(crate) fn stale(lock: &Lock, with: &Lock, with_name: &str) -> anyhow::Result<(usize, Vec<String>)> {
+    let (here, there) = (own(lock), own(with));
+    let (edges, with_edges) = (lock.dependencies()?, with.dependencies()?);
+    let mut problems = Vec::new();
+    let mut shared = 0;
+    for (name, mine) in &here {
+        let Some(theirs) = there.get(name) else { continue };
+        let ([i], [j]) = (&mine[..], &theirs[..]) else { bail!("several crates of ours are named {name}") };
+        shared += 1;
+        let (a, b) = (&lock.packages[*i], &with.packages[*j]);
+        if a.version != b.version {
+            problems.push(format!("! {name}: version {} here, {} in {with_name}", a.version, b.version));
+        }
+        let (mine, theirs) = (needs(lock, &edges, *i), needs(with, &with_edges, *j));
+        for dep in mine.keys().filter(|d| !theirs.contains_key(*d)) {
+            problems.push(format!("! {name}: depends on {dep} here, not in {with_name}"));
+        }
+        for (dep, (versions, ours)) in &mine {
+            let Some((other, theirs_own)) = theirs.get(dep) else { continue };
+            // Ours in both: compared as a crate.
+            if *ours && *theirs_own {
+                continue;
+            }
+            // A version only `with` has says nothing, like a dependency only it has.
+            if !classes(versions)?.is_subset(&classes(other)?) {
+                let join = |v: &BTreeSet<&str>| v.iter().copied().collect::<Vec<_>>().join(", ");
+                problems.push(format!("! {name}: {dep} {} here, {} in {with_name}", join(versions), join(other)));
+            }
+        }
+    }
+    ensure!(shared > 0, "no crate of ours is in both lockfiles");
+    Ok((shared, problems))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const REGISTRY: &str = "registry+https://github.com/rust-lang/crates.io-index";
+
+    /// A package with its dependency entries; no source means one of our own crates.
+    type Entry = (&'static str, &'static str, &'static str, &'static [&'static str]);
+
+    fn lock(packages: &[Entry]) -> Lock {
+        let mut text = "version = 4\n".to_owned();
+        for (name, version, source, deps) in packages {
+            text += &format!("[[package]]\nname = '{name}'\nversion = '{version}'\ndependencies = {deps:?}\n");
+            if !source.is_empty() {
+                text += &format!("source = '{source}'\nchecksum = 'x'\n");
+            }
+        }
+        Lock::parse(&text).unwrap()
+    }
+
+    fn run(here: &[Entry], with: &[Entry]) -> Vec<String> {
+        stale(&lock(here), &lock(with), "Cargo.lock").unwrap().1
+    }
+
+    #[test]
+    fn a_lockfile_in_step_has_no_problem() {
+        let with = [("core", "0.1.0", "", &["a", "b"][..]), ("a", "1.0.0", REGISTRY, &[]), ("b", "1.0.0", REGISTRY, &[])];
+        let here = [("core", "0.1.0", "", &["a"][..]), ("a", "1.0.5", REGISTRY, &[]), ("other", "1.0.0", "", &["a"])];
+        assert_eq!(stale(&lock(&here), &lock(&with), "Cargo.lock").unwrap(), (1, vec![]));
+    }
+
+    #[test]
+    fn a_crate_with_another_version_is_stale() {
+        let here = [("core", "0.1.0", "", &[][..])];
+        let with = [("core", "0.2.0", "", &[][..])];
+        assert_eq!(run(&here, &with), ["! core: version 0.1.0 here, 0.2.0 in Cargo.lock"]);
+    }
+
+    #[test]
+    fn a_dependency_the_other_does_not_list_is_stale_and_one_only_the_other_lists_is_not() {
+        let here = [("core", "0.1.0", "", &["foo", "a"][..]), ("foo", "1.0.0", REGISTRY, &[]), ("a", "1.0.0", REGISTRY, &[])];
+        let with = [("core", "0.1.0", "", &["a", "bar"][..]), ("a", "1.0.0", REGISTRY, &[]), ("bar", "1.0.0", REGISTRY, &[])];
+        assert_eq!(run(&here, &with), ["! core: depends on foo here, not in Cargo.lock"]);
+        assert_eq!(run(&with, &here), ["! core: depends on bar here, not in Cargo.lock"]);
+    }
+
+    #[test]
+    fn a_dependency_in_both_must_be_semver_compatible() {
+        let at = |v: &'static str| [("core", "0.1.0", "", &["a"][..]), ("a", v, REGISTRY, &[])];
+        let bad = |a, b| run(&at(a), &at(b));
+        assert_eq!(bad("0.22.1", "0.23.1"), ["! core: a 0.22.1 here, 0.23.1 in Cargo.lock"]);
+        assert_eq!(bad("0.0.1", "0.0.2"), ["! core: a 0.0.1 here, 0.0.2 in Cargo.lock"]);
+        assert_eq!(bad("1.0.0", "2.0.0"), ["! core: a 1.0.0 here, 2.0.0 in Cargo.lock"]);
+        assert_eq!(bad("1.0.0-rc.1", "2.0.0-rc.1"), ["! core: a 1.0.0-rc.1 here, 2.0.0-rc.1 in Cargo.lock"]);
+        for (a, b) in
+            [("1.0.1", "1.0.5"), ("0.22.1", "0.22.9"), ("0.0.1", "0.0.1+b"), ("1.0.0-rc.1", "1.0.0-rc.2"), ("1.0.0-rc.1", "1.0.0")]
+        {
+            assert_eq!(bad(a, b), [""; 0], "{a} {b}");
+        }
+    }
+
+    #[test]
+    fn each_version_of_a_name_needs_a_compatible_one() {
+        let here = [("core", "0.1.0", "", &["a 1.0.0", "a 0.5.0"][..]), ("a", "1.0.0", REGISTRY, &[]), ("a", "0.5.0", REGISTRY, &[])];
+        let same = [("core", "0.1.0", "", &["a 1.2.0", "a 0.5.3"][..]), ("a", "1.2.0", REGISTRY, &[]), ("a", "0.5.3", REGISTRY, &[])];
+        let fewer = [("core", "0.1.0", "", &["a"][..]), ("a", "1.2.0", REGISTRY, &[])];
+        assert_eq!(run(&here, &same), [""; 0]);
+        assert_eq!(run(&here, &fewer), ["! core: a 0.5.0, 1.0.0 here, 1.2.0 in Cargo.lock"]);
+        assert_eq!(run(&fewer, &here), [""; 0]);
+    }
+
+    #[test]
+    fn our_own_crates_as_dependencies_are_compared_by_the_dependency_rule_only() {
+        let here = [("core", "0.1.0", "", &["util"][..]), ("util", "0.1.0", "", &[])];
+        let with = [("core", "0.1.0", "", &["util"][..]), ("util", "0.2.0", "", &[])];
+        assert_eq!(run(&here, &with), ["! util: version 0.1.0 here, 0.2.0 in Cargo.lock"]);
+        let without = [("core", "0.1.0", "", &[][..]), ("util", "0.1.0", "", &[])];
+        assert_eq!(run(&here, &without), ["! core: depends on util here, not in Cargo.lock"]);
+    }
+
+    #[test]
+    fn a_dependency_that_is_ours_in_one_lockfile_only_is_compared_by_version() {
+        let here = [("core", "0.1.0", "", &["util"][..]), ("util", "1.0.0", REGISTRY, &[])];
+        let with = [("core", "0.1.0", "", &["util"][..]), ("util", "2.0.0", "", &[])];
+        assert_eq!(run(&here, &with), ["! core: util 1.0.0 here, 2.0.0 in Cargo.lock"]);
+        assert_eq!(run(&with, &here), ["! core: util 2.0.0 here, 1.0.0 in Cargo.lock"]);
+    }
+
+    #[test]
+    fn two_crates_of_ours_with_one_name_matter_only_when_shared() {
+        let here = [("core", "0.1.0", "", &[][..]), ("x", "0.1.0", "", &[]), ("x", "0.2.0", "", &[])];
+        assert_eq!(run(&here, &[("core", "0.1.0", "", &[])]), [""; 0]);
+        let with = lock(&[("core", "0.1.0", "", &[]), ("x", "0.1.0", "", &[])]);
+        assert_eq!(stale(&lock(&here), &with, "F").unwrap_err().to_string(), "several crates of ours are named x");
+    }
+
+    #[test]
+    fn problems_come_in_crate_name_order() {
+        let here = [("b", "0.1.0", "", &[][..]), ("a", "0.1.0", "", &[])];
+        let with = [("b", "0.2.0", "", &[][..]), ("a", "0.2.0", "", &[])];
+        assert_eq!(run(&here, &with), ["! a: version 0.1.0 here, 0.2.0 in Cargo.lock", "! b: version 0.1.0 here, 0.2.0 in Cargo.lock"]);
+    }
+
+    #[test]
+    fn no_shared_crate_a_bad_version_or_an_unresolved_entry_cannot_be_compared() {
+        let a = lock(&[("a", "0.1.0", "", &[])]);
+        let b = lock(&[("b", "0.1.0", "", &[]), ("a", "0.1.0", REGISTRY, &[])]);
+        assert!(stale(&a, &b, "x").unwrap_err().to_string().contains("no crate"));
+        let bad = |v| lock(&[("core", "0.1.0", "", &["a"][..]), ("a", v, REGISTRY, &[])]);
+        assert!(stale(&bad("1.0"), &bad("1.0.0"), "x").is_err());
+        let dangling = lock(&[("core", "0.1.0", "", &["zz"])]);
+        assert!(stale(&dangling, &a, "x").is_err());
+        assert!(stale(&a, &dangling, "x").is_err());
+    }
+}

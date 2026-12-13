@@ -29,7 +29,11 @@ lock-rules --base origin/main                 # ... against another commit
 lock-rules --base v1.0.0 --head v1.1.0        # two commits
 lock-rules --lock desktop/Cargo.lock          # another lockfile
 lock-rules --allow-duplicate syn              # accept a second version of one crate
+lock-rules stale --lock desktop/Cargo.lock --with Cargo.lock   # a second workspace's lockfile against the first
 ```
+
+`stale` takes no other flags and reads both files from disk. For each crate of yours (no `source`) that both
+lockfiles have, it says where `--lock` has fallen behind `--with`.
 
 | Line | Meaning |
 | --- | --- |
@@ -38,6 +42,13 @@ lock-rules --allow-duplicate syn              # accept a second version of one c
 | `! ... the checksum changed but the version didn't` | The same release now has other contents |
 | `! ... now compiled in 2 versions` | The change added a duplicate; ones already there don't count |
 | `! ... comes from a new source` | A registry or git repository the old lockfile didn't use |
+| `! crate: version 0.1.0 here, 0.2.0 in F` | `stale`: the crate's own version differs |
+| `! crate: depends on foo here, not in F` | `stale`: `--lock` lists a dependency of the crate that `--with` doesn't |
+| `! crate: base64 0.22.1 here, 0.23.1 in F` | `stale`: both list a dependency at versions that aren't semver-compatible (`0.22` and `0.23`, not `1.0.1` and `1.0.5`) |
+
+`F` is the `--with` path as given. A dependency that is one of your own crates in both is only checked for being
+listed; its version is checked as a crate. If a crate depends on one name at several versions, each needs a
+compatible one in `F`. `stale` ends with `lock-rules: N shared crate(s), M problem(s)`.
 
 ## Exit codes
 
@@ -45,7 +56,7 @@ lock-rules --allow-duplicate syn              # accept a second version of one c
 | --- | --- |
 | 0 | Nothing needs a person |
 | 1 | Something does |
-| 2 | Can't compare: no such commit or file, a lockfile version other than 3 and 4, or a `dependencies` entry in the new lockfile that matches no package or several |
+| 2 | Can't compare: no such commit or file, a lockfile version other than 3 and 4, or a `dependencies` entry in the new lockfile that matches no package or several. `stale`: such an entry in either lockfile, a version it can't read, no crate of yours in both, several of one name, or one file given twice |
 
 ## Limits
 
@@ -54,6 +65,12 @@ lock-rules --allow-duplicate syn              # accept a second version of one c
 - The lockfile doesn't say whether a dependency is for dev, build or one platform, so all of them count when naming what brought a crate in.
 - A crate reached only through a `[replace]` isn't explained.
 - The first registry or git source in a lockfile that had none isn't reported.
+- `stale`: a dependency `--with` gained and `--lock` needs isn't reported; the lockfile can't tell it from a dev-dependency.
+- `stale` takes a crate of yours in each lockfile with one name for the same crate, with the same features: a path crate
+  outside the first workspace can list a dependency there that the first doesn't.
+- `stale` compares versions, not requirements: a range such as `>=0.14, <0.17` can be reported though both versions fit it,
+  and another source or git commit at the same version isn't reported.
+- `stale` names a mismatch whoever caused it, so run it when either lockfile changed. It has no base commit, so it can't leave out the mismatches that were there before.
 
 ## License
 
