@@ -51,6 +51,7 @@ lockfiles have, it says where `--lock` has fallen behind `--with`.
 | `+ ... (direct)` `(via a, b)` | An added crate is a direct dependency of one of yours, or is reached from the direct ones named; more than three are cut to `and N more` |
 | `! ... the checksum changed but the version didn't` | The same release now has other contents |
 | `! ... now compiled in 2 versions` | The change added a duplicate; ones already there don't count. Each version says who holds it: `needed by` the crates right above it, with their version if they have several and left out when `via` says the same, and `direct` or `via` as on a `+` line |
+| `! held only by the duplicates above, so also in several versions: a, b` | New duplicates that only other new duplicates hold, all on this one line: look at the ones above first |
 | `! ... comes from a new source` | A registry or git repository the old lockfile didn't use |
 | `? ...` | A duplicate or new source that `--warn` turned into a warning; listed after the changes, before the problems, and counted in the summary only when there are some |
 | `! crate: version 0.1.0 here, 0.2.0 in F` | `stale`: the crate's own version differs |

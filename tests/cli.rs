@@ -264,3 +264,36 @@ fn a_shallow_clone_compares_only_with_an_ancestor() {
     let (code, _, err) = lock_rules(&shallow, &["--base", "origin/main"]);
     assert!(code == Some(2) && err.contains("shallow"), "git finds the start, but can't be sure: {err}");
 }
+
+#[test]
+fn names_the_duplicates_that_only_other_duplicates_hold_on_one_line() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("group");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("mkdir");
+    let registry = "registry+https://github.com/rust-lang/crates.io-index";
+    let package = |name: &str, version: &str, dependencies: &str| {
+        format!(
+            "[[package]]\nname = \"{name}\"\nversion = \"{version}\"\ndependencies = [{dependencies}]\nsource = \"{registry}\"\nchecksum = \"x\"\n"
+        )
+    };
+    let app = |dependencies: &str| format!("[[package]]\nname = \"app\"\nversion = \"0.1.0\"\ndependencies = [{dependencies}]\n");
+    let write = |text: String| std::fs::write(root.join("Cargo.lock"), format!("version = 4\n{text}")).expect("write");
+    git(&root, &["init", "-q"]);
+    write(app(""));
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "one"]);
+    write(
+        app("\"r 1.0.0\", \"r 2.0.0\"")
+            + &package("r", "1.0.0", "\"c 1.0.0\"")
+            + &package("r", "2.0.0", "\"c 2.0.0\"")
+            + &package("c", "1.0.0", "")
+            + &package("c", "2.0.0", ""),
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_lock-rules")).current_dir(&root).output().expect("run lock-rules");
+    let lines = "+ c 1.0.0 (via r), 2.0.0 (via r)\n+ r 1.0.0 (direct), 2.0.0 (direct)\n\
+        ! r: now compiled in 2 versions, 1.0.0 (direct) and 2.0.0 (direct)\n\
+        ! held only by the duplicates above, so also in several versions: c\n";
+    assert_eq!(String::from_utf8_lossy(&out.stdout), lines);
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "lock-rules: 2 change(s), 2 problem(s)\n");
+    assert_eq!(out.status.code(), Some(1));
+}
