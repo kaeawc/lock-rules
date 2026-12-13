@@ -77,6 +77,29 @@ lockfiles have, it says where `--lock` has fallen behind `--with`.
 listed; its version is checked as a crate. A published crate of the same name is still compared. If a crate depends on one name at several versions, each needs a
 compatible one in `F`. `stale` ends with `lock-rules: N shared crate(s), M problem(s)`.
 
+## As a library
+
+From version 0.4:
+
+```toml
+lock-rules = { version = "0.4", default-features = false }   # without what only the command needs
+```
+
+```rust
+use lock_rules::{Kind, Lock, compare};
+
+let (old, new) = (Lock::parse(&old_text)?, Lock::parse(&new_text)?);
+let report = compare(&old, &new, &["syn".to_owned()], &[Kind::Duplicate])?;
+// report.changes, report.warnings and report.problems hold one line of text per entry
+```
+
+`stale(&lock, &with, "Cargo.lock")` is the other check. The library takes text and returns its answer: it doesn't read
+files, run git, print or exit.
+
+A finding comes without the `?` or `!` in front, so it starts with a name from the lockfile, which can look like a
+GitHub command (`::error::`) or hold markup. Put something in front of it in a log, and escape it elsewhere. An error can
+quote any part of the lockfile.
+
 ## Exit codes
 
 | Code | Meaning |

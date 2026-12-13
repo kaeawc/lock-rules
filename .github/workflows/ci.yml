@@ -61,6 +61,40 @@ jobs:
       - run: cargo nextest run --locked --cargo-profile ci --profile ci -E "${TEST:-all()}"
         env:
           TEST: ${{ inputs.test }}
+      # The example in the docs, and the library as its users get it: without `cli`.
+      - if: ${{ !inputs.test }}
+        run: cargo test --doc --locked --no-default-features --profile ci
+      # A version that isn't released yet must say what it does to the library's users. That is so on a release's pull
+      # request, and again before it is published. The other runs need no comparison.
+      - if: ${{ !inputs.test }}
+        id: api
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(cargo metadata --no-deps --locked --format-version 1 | jq -r '.packages[0].version')
+          tagged=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$version" \
+            --jq "any(.[]; .ref == \"refs/tags/v$version\")")
+          if [[ "$tagged" == true ]]; then
+            echo "$version is released: nothing to compare"
+            exit 0
+          fi
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          git fetch --quiet --depth 1 origin "refs/tags/$latest:refs/tags/$latest"
+          library=$(git ls-tree "$latest" src/lib.rs)
+          if [[ -z "$library" ]]; then
+            echo "::notice::$latest has no library: nothing to compare $version with"
+            exit 0
+          fi
+          echo "baseline=$latest" >>"$GITHUB_OUTPUT"
+      - if: steps.api.outputs.baseline
+        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+        with:
+          tool: cargo-semver-checks@0.51.0
+      - if: steps.api.outputs.baseline
+        run: cargo semver-checks --baseline-rev "$BASELINE"
+        env:
+          BASELINE: ${{ steps.api.outputs.baseline }}
       # This tool on its own lockfile. Not on main: a run there covers several merges.
       - if: github.event_name == 'pull_request'
         run: cargo run --locked --quiet --profile ci -- --base HEAD^ --github

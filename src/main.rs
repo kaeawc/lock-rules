@@ -1,17 +1,12 @@
 //! Shows what a change did to Cargo.lock, and fails on the parts that need a person.
 
-mod diff;
-mod stale;
-
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Output, Stdio};
 
 use anyhow::{Context, bail, ensure};
-use clap::{Parser, Subcommand};
-
-use diff::{Kind, Lock, compare};
-use stale::stale;
+use clap::{Parser, Subcommand, ValueEnum};
+use lock_rules::{Kind, Lock, compare, stale};
 
 #[derive(Parser)]
 #[command(
@@ -40,10 +35,28 @@ struct Cli {
     allow_duplicate: Vec<String>,
     /// Report this kind of finding as a warning, which doesn't fail (repeatable).
     #[arg(long, value_name = "KIND")]
-    warn: Vec<Kind>,
+    warn: Vec<Warn>,
     /// Print findings, and the reason for exit 2, as GitHub workflow commands, which show on the pull request.
     #[arg(long)]
     github: bool,
+}
+
+/// A finding that can be reported without failing.
+#[derive(Clone, Copy, ValueEnum)]
+enum Warn {
+    /// A crate that is now compiled in more versions.
+    Duplicate,
+    /// A package from a source the old lockfile didn't use.
+    Source,
+}
+
+impl From<Warn> for Kind {
+    fn from(warn: Warn) -> Self {
+        match warn {
+            Warn::Duplicate => Self::Duplicate,
+            Warn::Source => Self::Source,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -92,13 +105,12 @@ fn check_stale(lock: &Path, with: &Path, github: bool) -> anyhow::Result<ExitCod
     };
     let (here, there) = (read(lock)?, read(with)?);
     ensure!(lock.canonicalize()? != with.canonicalize()?, "--lock and --with are the same file, {}", lock.display());
-    let (shared, problems) =
-        stale(&here, &there, &with.display().to_string()).with_context(|| format!("{} and {}", lock.display(), with.display()))?;
-    for line in &problems {
-        println!("{}", if github { command(line, lock) } else { line.clone() });
+    let found = stale(&here, &there, &with.display().to_string()).with_context(|| format!("{} and {}", lock.display(), with.display()))?;
+    for problem in &found.problems {
+        println!("{}", finding(Level::Problem, problem, github.then_some(lock)));
     }
-    eprintln!("lock-rules: {shared} shared crate(s), {} problem(s)", problems.len());
-    Ok(if problems.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) })
+    eprintln!("lock-rules: {} shared crate(s), {} problem(s)", found.shared, found.problems.len());
+    Ok(if found.problems.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) })
 }
 
 fn check_change(cli: &Cli) -> anyhow::Result<ExitCode> {
@@ -118,25 +130,38 @@ fn check_change(cli: &Cli) -> anyhow::Result<ExitCode> {
     };
     let old = Lock::parse(&old).with_context(split)?;
     let new = Lock::parse(&new).with_context(|| format!("{}", cli.lock.display()))?;
-    let report = compare(&old, &new, &cli.allow_duplicate, &cli.warn).with_context(|| format!("{}", cli.lock.display()))?;
+    let warn: Vec<Kind> = cli.warn.iter().map(|&kind| kind.into()).collect();
+    let report = compare(&old, &new, &cli.allow_duplicate, &warn).with_context(|| format!("{}", cli.lock.display()))?;
     for line in &report.changes {
         println!("{line}");
     }
-    for line in report.warnings.iter().chain(&report.problems) {
-        println!("{}", if cli.github { command(line, &cli.lock) } else { line.clone() });
+    let github = cli.github.then_some(cli.lock.as_path());
+    for (level, found) in [(Level::Warning, &report.warnings), (Level::Problem, &report.problems)] {
+        for text in found {
+            println!("{}", finding(level, text, github));
+        }
     }
     let warnings = if report.warnings.is_empty() { String::new() } else { format!(", {} warning(s)", report.warnings.len()) };
     eprintln!("lock-rules: {} change(s), {} problem(s){warnings}", report.changes.len(), report.problems.len());
     Ok(if report.problems.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) })
 }
 
-/// A finding, which starts with `? ` or `! `, as a workflow command: a warning or an error on `lock`.
-fn command(line: &str, lock: &Path) -> String {
-    let (level, text) = match line.strip_prefix("? ") {
-        Some(text) => ("warning", text),
-        None => ("error", line.strip_prefix("! ").unwrap_or(line)),
+#[derive(Clone, Copy)]
+enum Level {
+    Warning,
+    Problem,
+}
+
+/// A finding as a line to print, or, with a lockfile to put it on, as a GitHub workflow command.
+fn finding(level: Level, text: &str, github: Option<&Path>) -> String {
+    let (mark, name) = match level {
+        Level::Warning => ('?', "warning"),
+        Level::Problem => ('!', "error"),
     };
-    format!("::{level} file={},title=lock-rules::{}", escape(&lock.display().to_string(), true), escape(text, false))
+    match github {
+        Some(lock) => format!("::{name} file={},title=lock-rules::{}", escape(&lock.display().to_string(), true), escape(text, false)),
+        None => format!("{mark} {text}"),
+    }
 }
 
 /// An error can quote a broken lockfile: without what a terminal or GitHub would obey, which is `##[command]` anywhere.
@@ -234,13 +259,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_warning_and_an_error_become_commands() {
-        let lock = Path::new("Cargo.lock");
-        assert_eq!(
-            command("? a: now compiled in 2 versions", lock),
-            "::warning file=Cargo.lock,title=lock-rules::a: now compiled in 2 versions"
-        );
-        assert_eq!(command("! a 1.0.0: bad", lock), "::error file=Cargo.lock,title=lock-rules::a 1.0.0: bad");
+    fn a_finding_is_a_marked_line_or_a_command() {
+        let lock = Some(Path::new("Cargo.lock"));
+        assert_eq!(finding(Level::Warning, "a: x", None), "? a: x");
+        assert_eq!(finding(Level::Problem, "a: x", None), "! a: x");
+        assert_eq!(finding(Level::Warning, "a: x", lock), "::warning file=Cargo.lock,title=lock-rules::a: x");
+        assert_eq!(finding(Level::Problem, "a: x", lock), "::error file=Cargo.lock,title=lock-rules::a: x");
     }
 
     #[test]
@@ -250,8 +274,9 @@ mod tests {
 
     #[test]
     fn escapes_the_text_and_the_file() {
-        let line = command("! 100% a\r\nb: c,d", Path::new("x:y,z%\n/Cargo.lock"));
+        let line = finding(Level::Problem, "100% a\r\nb: c,d", Some(Path::new("x:y,z%\n/Cargo.lock")));
         assert_eq!(line, "::error file=x%3Ay%2Cz%25%0A/Cargo.lock,title=lock-rules::100%25 a%0D%0Ab: c,d");
-        assert_eq!(command("! %0A", Path::new("l")), "::error file=l,title=lock-rules::%250A", "a percent isn't escaped twice");
+        let line = finding(Level::Problem, "%0A", Some(Path::new("l")));
+        assert_eq!(line, "::error file=l,title=lock-rules::%250A", "a percent isn't escaped twice");
     }
 }
