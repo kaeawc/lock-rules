@@ -18,7 +18,7 @@ on:
         options: [all, rust, policy]
         default: all
       ref:
-        description: Branch, tag or full commit SHA
+        description: The full commit id to run at, instead of the branch's
         type: string
       test:
         description: "rust job only: run just the tests matching this nextest filter"
@@ -41,15 +41,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The code, the pinned toolchain and the dependencies, at the same time. This commit pins the binary of 0.1.0; the
+      # release's own tag pins none.
+      - uses: kaeawc/ci-setup@b4eaa891241a77940739a1e4585c0252018c8d7a
+        id: setup
         with:
-          persist-credentials: false
-          ref: ${{ inputs.ref }}
+          sha: ${{ inputs.ref }}
           fetch-depth: 2 # a pull request's merge commit and its base
-      - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.event_name == 'push' }}
       - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:
           tool: cargo-nextest@0.9.152
@@ -98,6 +96,17 @@ jobs:
       # This tool on its own lockfile. Not on main: a run there covers several merges.
       - if: github.event_name == 'pull_request'
         run: cargo run --locked --quiet --profile ci -- --base HEAD^ --github
+      # Pull requests find what main saved.
+      - if: steps.setup.outputs.toolchain == 'miss'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.setup.outputs.toolchain-path }}
+          key: ${{ steps.setup.outputs.toolchain-key }}
+      - if: contains(fromJSON('["miss", "partial"]'), steps.setup.outputs.deps)
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.setup.outputs.deps-path }}
+          key: ${{ steps.setup.outputs.deps-key }}
 
   # No compiling: dependencies, unused dependencies, workflows, shell, spelling.
   policy:
