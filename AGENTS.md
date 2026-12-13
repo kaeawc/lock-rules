@@ -49,7 +49,7 @@ Merging a version change publishes it. Do it without asking once the version is 
 
 The `ci` job's last step (`ci-verdict/red-main`) reports on a red main the merges since the last green run and the command
 that reruns each failed test alone; the run summary lists the merges too. Find the one that broke the test with
-[one-unit](https://github.com/kaeawc/one-unit), then fix forward. Name the test as nextest prints it:
+[one-unit](https://github.com/tinkworks/one-unit), then fix forward. Name the test as nextest prints it:
 
 ```bash
 one-unit test lock-rules::cli <name> --range <last green sha>..<red sha>
