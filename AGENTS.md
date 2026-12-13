@@ -45,4 +45,3 @@ gh workflow run ci.yml -f job=rust -f ref=<full sha> -f test='test(=name)'
 ## Next
 
 1. `stale`: a second workspace's lockfile that no longer matches the crates it shares with the first.
-2. Say which direct dependency brought a new crate in.
