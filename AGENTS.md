@@ -2,6 +2,14 @@
 
 Shows what a change did to Cargo.lock, and fails on the parts that need a person.
 
+## Map
+
+- `src/diff.rs`: parses lockfiles and compares them. No git.
+- `src/main.rs`: arguments; reads a lockfile from a commit with `git show`.
+
+It reports only what the change did. A problem that was there before isn't this change's fault, and belongs to a
+check that runs on main. Don't grow into cargo-deny: no advisories, licenses or network.
+
 ## Rules
 
 - Work on a branch and open a pull request. Never push to `main`.
@@ -33,3 +41,8 @@ until you find the one that broke it, then fix forward:
 ```bash
 gh workflow run ci.yml -f job=rust -f ref=<full sha> -f test='test(=name)'
 ```
+
+## Next
+
+1. `stale`: a second workspace's lockfile that no longer matches the crates it shares with the first.
+2. Say which direct dependency brought a new crate in.

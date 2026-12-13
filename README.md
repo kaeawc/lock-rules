@@ -1,3 +1,53 @@
 # lock-rules
 
-Shows what a change did to Cargo.lock, and fails on the parts that need a person.
+Shows what a change did to `Cargo.lock`, and fails on the parts that need a person. It reads two lockfiles and
+nothing else: no network, no compiling.
+
+```console
+$ lock-rules --base origin/main
+~ hyper 1.12.0 -> 1.13.1
++ rand 0.10.0
+! rand: now compiled in 2 versions, 0.9.2 and 0.10.0
+lock-rules: 2 change(s), 1 problem(s)
+```
+
+## Install
+
+```bash
+cargo install --locked --git https://github.com/kaeawc/lock-rules
+```
+
+## Use
+
+```bash
+lock-rules                                    # the file on disk against HEAD
+lock-rules --base origin/main                 # ... against another commit
+lock-rules --base v1.0.0 --head v1.1.0        # two commits
+lock-rules --lock desktop/Cargo.lock          # another lockfile
+lock-rules --allow-duplicate syn              # accept a second version of one crate
+```
+
+| Line | Meaning |
+| --- | --- |
+| `+` `-` `~` | Added, removed, changed version |
+| `! ... the checksum changed but the version didn't` | The same release now has other contents |
+| `! ... now compiled in 2 versions` | The change added a duplicate; ones already there don't count |
+| `! ... comes from a new source` | A registry or git repository the old lockfile didn't use |
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Nothing needs a person |
+| 1 | Something does |
+| 2 | Can't compare: no such commit or file, or a lockfile version other than 3 and 4 |
+
+## Limits
+
+- It doesn't know about advisories, licenses or bans. Keep
+  [cargo-deny](https://embarkstudios.github.io/cargo-deny/) on every dependency change.
+- The first registry or git source in a lockfile that had none isn't reported.
+
+## License
+
+MIT or Apache-2.0, at your option.
