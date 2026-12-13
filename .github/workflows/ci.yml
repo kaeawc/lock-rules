@@ -103,7 +103,8 @@ jobs:
       - run: scripts/ci-result.sh
         env:
           NEEDS: ${{ toJSON(needs) }}
-          EVENT: ${{ github.event_name }}
+          # A release's own run has no range of merges to report.
+          EVENT: ${{ github.workflow == 'CI' && github.event_name || 'release' }}
           WORKFLOW: ci.yml
           REPO: ${{ github.repository }}
           SHA: ${{ inputs.ref || github.sha }}
