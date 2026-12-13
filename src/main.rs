@@ -25,10 +25,10 @@ use stale::stale;
 struct Cli {
     #[command(subcommand)]
     command: Option<Sub>,
-    /// The commit to compare with.
+    /// The commit to compare with: where it and the new side last had the same history, so what it gained since doesn't count.
     #[arg(long, default_value = "HEAD")]
     base: String,
-    /// The commit to check; the file on disk if not given.
+    /// The commit to check; the file on disk (compared as HEAD) if not given.
     #[arg(long)]
     head: Option<String>,
     /// The lockfile, relative to the current directory.
@@ -89,7 +89,8 @@ fn check_stale(lock: &Path, with: &Path) -> anyhow::Result<ExitCode> {
 }
 
 fn check_change(cli: &Cli) -> anyhow::Result<ExitCode> {
-    let old = at_commit(&cli.base, &cli.lock)?;
+    let start = merge_base(&cli.base, cli.head.as_deref().unwrap_or("HEAD"))?;
+    let old = at_commit(&start, &cli.lock).with_context(|| format!("--base {}", cli.base))?;
     let new = match &cli.head {
         Some(head) => at_commit(head, &cli.lock)?,
         None => std::fs::read_to_string(&cli.lock).with_context(|| format!("read {}", cli.lock.display()))?,
@@ -103,6 +104,16 @@ fn check_change(cli: &Cli) -> anyhow::Result<ExitCode> {
     let warnings = if report.warnings.is_empty() { String::new() } else { format!(", {} warning(s)", report.warnings.len()) };
     eprintln!("lock-rules: {} change(s), {} problem(s){warnings}", report.changes.len(), report.problems.len());
     Ok(if report.problems.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) })
+}
+
+fn merge_base(base: &str, new: &str) -> anyhow::Result<String> {
+    let out = Command::new("git").args(["merge-base", "--end-of-options", base, new]).output().context("start git")?;
+    let said = String::from_utf8_lossy(&out.stderr);
+    // Exit 1 with nothing said is how git tells that there is none.
+    let none = out.status.code() == Some(1) && out.stdout.is_empty() && said.trim().is_empty();
+    ensure!(!none, "no merge base of {base} and {new}; a shallow clone can cause this");
+    ensure!(out.status.success(), "git merge-base {base} {new}: {}", said.trim());
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 fn at_commit(commit: &str, lock: &Path) -> anyhow::Result<String> {

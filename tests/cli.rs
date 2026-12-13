@@ -134,3 +134,76 @@ fn says_where_a_second_lockfile_is_out_of_step() {
     let warn = run(&["--warn", "duplicate", "stale", "--lock", "same.lock", "--with", "first.lock"]);
     assert_eq!(warn.0, Some(2), "--warn doesn't mix with stale");
 }
+
+/// A repository whose Cargo.lock lists the given crates (`name`, or `name@version`); committed as "start" on `main`.
+fn repo(name: &str, crates: &[&str]) -> std::path::PathBuf {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("mkdir");
+    git(&root, &["init", "-q", "-b", "main"]);
+    commit(&root, crates, "start");
+    root
+}
+
+fn commit(root: &Path, crates: &[&str], message: &str) {
+    let mut text = String::from("version = 4\n");
+    for c in crates {
+        let (name, version) = c.split_once('@').unwrap_or((c, "1.0.0"));
+        text += &format!("[[package]]\nname = \"{name}\"\nversion = \"{version}\"\n");
+    }
+    std::fs::write(root.join("Cargo.lock"), text).expect("write");
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", message]);
+}
+
+fn lock_rules(root: &Path, args: &[&str]) -> (Option<i32>, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_lock-rules")).args(args).current_dir(root).output().expect("run lock-rules");
+    (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+#[test]
+fn leaves_out_what_the_base_gained_since_the_branch_began() {
+    // `main` drops the duplicate `a`; the branch, which still has it, adds `b`.
+    let root = repo("behind", &["a", "a@2.0.0"]);
+    git(&root, &["switch", "-qc", "side"]);
+    commit(&root, &["a", "a@2.0.0", "b"], "side");
+    git(&root, &["switch", "-q", "main"]);
+    commit(&root, &["a"], "main drops the duplicate");
+    git(&root, &["switch", "-q", "side"]);
+    let own = (Some(0), "+ b 1.0.0\n".to_string(), "lock-rules: 1 change(s), 0 problem(s)\n".to_string());
+    assert_eq!(lock_rules(&root, &["--base", "main"]), own, "the file on disk");
+    git(&root, &["switch", "-q", "main"]);
+    assert_eq!(lock_rules(&root, &["--base", "main", "--head", "side"]), own, "--head");
+
+    // A branch with no commit of its own changed nothing.
+    git(&root, &["branch", "idle", "main^"]);
+    git(&root, &["switch", "-q", "idle"]);
+    assert_eq!(lock_rules(&root, &["--base", "main"]), (Some(0), String::new(), "lock-rules: 0 change(s), 0 problem(s)\n".into()));
+}
+
+#[test]
+fn still_compares_with_the_first_parent_of_a_merge() {
+    let root = repo("merged", &["a"]);
+    git(&root, &["switch", "-qc", "side"]);
+    commit(&root, &["a", "b"], "side");
+    git(&root, &["switch", "-q", "main"]);
+    std::fs::write(root.join("README"), "x").expect("write");
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "main moves"]);
+    git(&root, &["merge", "-q", "--no-ff", "-m", "merge", "side"]);
+    let (code, out, _) = lock_rules(&root, &["--base", "HEAD^"]);
+    assert_eq!((code, out.as_str()), (Some(0), "+ b 1.0.0\n"));
+}
+
+#[test]
+fn cant_compare_without_a_merge_base_or_a_commit() {
+    let root = repo("unrelated", &["a"]);
+    git(&root, &["switch", "-q", "--orphan", "other"]);
+    commit(&root, &["a", "b"], "other");
+    let (code, out, err) = lock_rules(&root, &["--base", "main"]);
+    assert_eq!((code, out.as_str()), (Some(2), ""));
+    assert!(err.contains("merge base") && err.contains("shallow"), "{err}");
+    assert_eq!(lock_rules(&root, &["--base", "no-such-commit"]).0, Some(2));
+    assert_eq!(lock_rules(&root, &["--base", "-x"]).0, Some(2), "not an option");
+    assert_eq!(lock_rules(&root, &["--base=--version"]).0, Some(2), "not an option");
+}
