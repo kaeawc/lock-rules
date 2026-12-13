@@ -485,6 +485,17 @@ mod tests {
     }
 
     #[test]
+    fn a_direct_dependency_in_two_versions_is_named_once() {
+        let new = [
+            p("app", "0.1.0", "", &["a 1.0.0", "a 2.0.0"]),
+            p("a", "1.0.0", REGISTRY, &["c"]),
+            p("a", "2.0.0", REGISTRY, &["c"]),
+            p("c", "1.0.0", REGISTRY, &[]),
+        ];
+        assert_eq!(added(&new).last().unwrap(), "+ c 1.0.0 (via a)");
+    }
+
+    #[test]
     fn a_direct_dependency_above_another_or_above_our_own_crate_is_named() {
         let above = [
             p("app", "0.1.0", "", &["a", "z"]),
