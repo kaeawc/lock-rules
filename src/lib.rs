@@ -7,8 +7,8 @@
 //! the lockfile, and a finding starts with one. A package can be called `::error::x`, which GitHub obeys at the start of a
 //! line, or hold markup. So put something in front of a line in a log, as the command does, and escape it for anything else.
 //!
-//! The time can grow with the square of the number of packages. A real lockfile takes milliseconds, but limit the size of
-//! one that you don't trust: a crafted one of 1 MB can take a few seconds.
+//! The time can grow with the number of packages times the number of dependencies. A real lockfile takes milliseconds, but
+//! limit the size of one that you don't trust: a crafted one of 1 MB can take seconds.
 //!
 //! ```
 //! use lock_rules::{Kind, Lock, compare};

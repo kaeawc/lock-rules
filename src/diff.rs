@@ -150,7 +150,7 @@ impl Lock {
         seen[package] = true;
         while let Some(i) = todo.pop() {
             for &d in &found[i] {
-                if own(d) && !own(i) {
+                if own(d) && !own(i) && direct.last() != Some(&i) {
                     direct.push(i);
                 }
                 // Past our own crates too: one can patch a crate that a published one depends on.
