@@ -146,8 +146,10 @@ jobs:
         run: |
           plan=$("$RUNNER_TEMP/release-plan" pr --branch "$HEAD_REF" --base HEAD^1)
           echo "$plan"
-          why=$(sed -n 's/^why=merging this releases: //p' <<<"$plan")
-          if [[ -n "$why" ]]; then echo "::notice title=Merging this releases::$why"; fi
+          why=$(sed -n 's/^why=//p' <<<"$plan")
+          if [[ "$why" == "merging this releases: "* || "$why" == *"there is no v"*" tag here"* ]]; then
+            echo "::notice title=Merging this can publish::$why"
+          fi
         env:
           HEAD_REF: ${{ github.head_ref }}
       - run: cargo shear
