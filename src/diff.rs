@@ -159,6 +159,31 @@ fn cut(names: &[&str]) -> String {
     }
 }
 
+/// The reported duplicates that only other reported ones hold, down from one that something else holds.
+fn grouped<'a>(new: &'a Lock, found: &[Vec<usize>], dups: &BTreeMap<&'a str, Vec<&(String, Option<String>)>>) -> BTreeSet<&'a str> {
+    let (mut todo, mut below) = (Vec::new(), BTreeMap::<&str, Vec<&str>>::new());
+    for (&name, keys) in dups {
+        let holders = |key| new.find(name, key).iter().flat_map(|&i| &found[i]).map(|&h| new.packages[h].name.as_str()).collect();
+        let holders: Vec<Vec<&str>> = keys.iter().map(|&key| holders(key)).collect();
+        if holders.iter().all(|names| !names.is_empty() && names.iter().all(|n| dups.contains_key(n))) {
+            for holder in holders.concat() {
+                below.entry(holder).or_default().push(name);
+            }
+        } else {
+            todo.push(name);
+        }
+    }
+    let mut reached = BTreeSet::new();
+    while let Some(holder) = todo.pop() {
+        for &name in below.get(holder).into_iter().flatten() {
+            if reached.insert(name) {
+                todo.push(name);
+            }
+        }
+    }
+    reached
+}
+
 /// A pre-release identifier: numbers sort before text.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Id {
@@ -228,6 +253,17 @@ pub(crate) fn compare(old: &Lock, new: &Lock, allow_duplicate: &[String], warn: 
         None => key.0.clone(),
     };
     let names: BTreeSet<&String> = old.crates.keys().chain(new.crates.keys()).collect();
+    // The duplicates to report, with their versions in order.
+    let mut dups = BTreeMap::new();
+    for &name in &names {
+        let (was, is) = (old.crates.get(name).unwrap_or(&none), new.crates.get(name).unwrap_or(&none));
+        if is.len() > 1 && is.len() > was.len() && !allow_duplicate.contains(name) {
+            let mut keys: Vec<&(String, Option<String>)> = is.keys().collect();
+            keys.sort_by_cached_key(|(v, _)| order(v));
+            dups.insert(name.as_str(), keys);
+        }
+    }
+    let grouped = grouped(new, &found, &dups);
     for name in names {
         let (was, is) = (old.crates.get(name).unwrap_or(&none), new.crates.get(name).unwrap_or(&none));
         let mut gone: Vec<&str> = was.keys().filter(|k| !is.contains_key(*k)).map(|(v, _)| v.as_str()).collect();
@@ -257,12 +293,18 @@ pub(crate) fn compare(old: &Lock, new: &Lock, allow_duplicate: &[String], warn: 
                 report.flag(warn, Kind::Source, format!("{name} {version}: comes from a new source, {source}"));
             }
         }
-        if is.len() > 1 && is.len() > was.len() && !allow_duplicate.contains(name) {
-            let mut keys: Vec<&(String, Option<String>)> = is.keys().collect();
-            keys.sort_by_cached_key(|(v, _)| order(v));
-            let versions: Vec<String> = keys.into_iter().map(|key| label(name, key, Lock::holders)).collect();
-            report.flag(warn, Kind::Duplicate, format!("{name}: now compiled in {} versions, {}", is.len(), versions.join(" and ")));
+        if let Some(keys) = dups.get(name.as_str()).filter(|_| !grouped.contains(name.as_str())) {
+            let versions: Vec<String> = keys.iter().map(|key| label(name, key, Lock::holders)).collect();
+            report.flag(warn, Kind::Duplicate, format!("{name}: now compiled in {} versions, {}", keys.len(), versions.join(" and ")));
         }
+    }
+    if !grouped.is_empty() {
+        let names: Vec<&str> = grouped.into_iter().collect();
+        report.flag(
+            warn,
+            Kind::Duplicate,
+            format!("held only by the duplicates above, and also in several versions: {}", names.join(", ")),
+        );
     }
     Ok(report)
 }
@@ -618,6 +660,115 @@ mod tests {
         ];
         let report = compare(&graph(&[]), &graph(&new), &[], &[Kind::Duplicate]).unwrap();
         assert_eq!(report.warnings, ["? x: now compiled in 2 versions, 1.0.0 (via top) and 2.0.0"]);
+    }
+
+    const GROUP: &str = "! held only by the duplicates above, and also in several versions";
+
+    /// Two versions of a crate, each with its own dependency entries.
+    fn two(name: &str, one: &[&str], two: &[&str]) -> Vec<Entry> {
+        vec![p(name, "1.0.0", REGISTRY, one), p(name, "2.0.0", REGISTRY, two)]
+    }
+
+    /// The problems up to their first colon, and the whole closing line.
+    fn heads(lines: &[String]) -> Vec<&str> {
+        lines.iter().map(|l| l.split_once(": ").filter(|_| !l.starts_with(GROUP)).map_or(l.as_str(), |(head, _)| head)).collect()
+    }
+
+    #[test]
+    fn a_duplicate_held_only_by_duplicates_loses_its_line_and_is_named_at_the_end() {
+        let new = [
+            vec![p("app", "0.1.0", "", &["r 1.0.0", "r 2.0.0"])],
+            two("r", &["c 1.0.0"], &["c 2.0.0"]),
+            two("c", &["g 1.0.0"], &["g 2.0.0"]),
+            two("g", &[], &[]),
+        ]
+        .concat();
+        let lines = duplicates(&new);
+        assert_eq!(lines[0], "! r: now compiled in 2 versions, 1.0.0 (direct) and 2.0.0 (direct)");
+        assert_eq!(lines[1..], [format!("{GROUP}: c, g")]);
+    }
+
+    #[test]
+    fn a_crate_held_by_two_duplicates_is_grouped_and_one_name_reads_the_same() {
+        let new = [
+            vec![p("app", "0.1.0", "", &["r 1.0.0", "r 2.0.0", "q 1.0.0", "q 2.0.0"])],
+            two("r", &["c 1.0.0"], &["c 2.0.0"]),
+            two("q", &["c 1.0.0"], &["c 2.0.0"]),
+            two("c", &[], &[]),
+        ]
+        .concat();
+        assert_eq!(heads(&duplicates(&new)), ["! q", "! r", &format!("{GROUP}: c")]);
+    }
+
+    #[test]
+    fn a_crate_held_by_an_ordinary_crate_too_keeps_its_line() {
+        let new = [
+            vec![p("app", "0.1.0", "", &["r 1.0.0", "r 2.0.0", "o"]), p("o", "1.0.0", REGISTRY, &["c 1.0.0"])],
+            two("r", &["c 1.0.0"], &["c 2.0.0"]),
+            two("c", &[], &[]),
+        ]
+        .concat();
+        assert_eq!(heads(&duplicates(&new)), ["! c", "! r"]);
+    }
+
+    #[test]
+    fn a_crate_with_a_version_nothing_holds_keeps_its_line() {
+        let new = [vec![p("app", "0.1.0", "", &["r 1.0.0", "r 2.0.0"])], two("r", &["c 1.0.0"], &[]), two("c", &[], &[])].concat();
+        assert_eq!(heads(&duplicates(&new)), ["! c", "! r"]);
+    }
+
+    #[test]
+    fn what_is_not_reported_does_not_explain_a_crate() {
+        let tree =
+            || [vec![p("app", "0.1.0", "", &["r 1.0.0", "r 2.0.0"])], two("r", &["c 1.0.0"], &["c 2.0.0"]), two("c", &[], &[])].concat();
+        let new = graph(&tree());
+        let before = graph(&[vec![p("app", "0.1.0", "", &[])], two("r", &[], &[])].concat());
+        let problems = |old: &Lock, allow: &[String]| heads(&compare(old, &new, allow, &[]).unwrap().problems).join(" ");
+        assert_eq!(problems(&before, &[]), "! c", "r was a duplicate before");
+        assert_eq!(problems(&graph(&[]), &["r".into()]), "! c", "r is allowed");
+    }
+
+    #[test]
+    fn duplicates_that_only_hold_each_other_keep_their_lines_and_so_does_what_they_hold() {
+        let new = [
+            vec![p("app", "0.1.0", "", &[])],
+            two("a", &["b 1.0.0", "d 1.0.0"], &["b 2.0.0", "d 2.0.0"]),
+            two("b", &["a 2.0.0"], &["a 1.0.0"]),
+            two("d", &[], &[]),
+        ]
+        .concat();
+        assert_eq!(heads(&duplicates(&new)), ["! a", "! b", "! d"]);
+    }
+
+    #[test]
+    fn a_crate_on_its_own_older_version_keeps_its_line() {
+        let new = [vec![p("app", "0.1.0", "", &["x 2.0.0"])], two("x", &[], &["x 1.0.0"])].concat();
+        assert_eq!(heads(&duplicates(&new)), ["! x"]);
+        let new = [vec![p("app", "0.1.0", "", &[])], two("x", &["x 2.0.0"], &["x 1.0.0"])].concat();
+        assert_eq!(heads(&duplicates(&new)), ["! x"]);
+    }
+
+    #[test]
+    fn a_warned_duplicate_makes_the_closing_line_a_warning() {
+        let new = [vec![p("app", "0.1.0", "", &["r 1.0.0", "r 2.0.0"])], two("r", &["c 1.0.0"], &["c 2.0.0"]), two("c", &[], &[])].concat();
+        let report = compare(&graph(&[]), &graph(&new), &[], &[Kind::Duplicate]).unwrap();
+        assert_eq!(report.problems, [""; 0]);
+        assert_eq!(report.warnings.len(), 2);
+        assert_eq!(report.warnings[1], format!("?{}: c", &GROUP[1..]));
+    }
+
+    #[test]
+    fn the_names_are_sorted_and_never_cut() {
+        let names = ["c4", "c3", "c2", "c1", "c5"];
+        let held: Vec<String> = names.iter().map(|n| format!("{n} 1.0.0")).collect();
+        let held2: Vec<String> = names.iter().map(|n| format!("{n} 2.0.0")).collect();
+        let (one, two_) = (held.iter().map(String::as_str).collect::<Vec<_>>(), held2.iter().map(String::as_str).collect::<Vec<_>>());
+        let mut new = vec![p("app", "0.1.0", "", &["r 1.0.0", "r 2.0.0"])];
+        new.extend(two("r", &one, &two_));
+        for n in names {
+            new.extend(two(n, &[], &[]));
+        }
+        assert_eq!(duplicates(&new).last().unwrap(), &format!("{GROUP}: c1, c2, c3, c4, c5"));
     }
 
     fn lines(old: &[&str], new: &[&str]) -> Vec<String> {
