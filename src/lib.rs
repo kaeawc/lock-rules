@@ -3,6 +3,9 @@
 //! This is the library behind the `lock-rules` command. It takes a lockfile's text and returns its answer: it doesn't
 //! read files, run git, print or exit. Turn the default features off to leave out what only the command needs.
 //!
+//! The time can grow with the square of the number of packages. A real lockfile takes milliseconds, but limit the size of
+//! one that you don't trust: a crafted one of 1 MB can take many seconds.
+//!
 //! ```
 //! use lock_rules::{Kind, Lock, compare};
 //!
