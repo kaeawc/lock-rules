@@ -50,10 +50,11 @@ lockfiles have, it says where `--lock` has fallen behind `--with`.
 | `? ...` | A duplicate or new source that `--warn` turned into a warning; listed after the changes, before the problems, and counted in the summary only when there are some |
 | `! crate: version 0.1.0 here, 0.2.0 in F` | `stale`: the crate's own version differs |
 | `! crate: depends on foo here, not in F` | `stale`: `--lock` lists a dependency of the crate that `--with` doesn't |
+| `! crate: depends on a published foo here, not in F` | `stale`: both list your own `foo`, but only `--lock` also lists a published `foo` |
 | `! crate: base64 0.22.1 here, 0.23.1 in F` | `stale`: both list a dependency at versions that aren't semver-compatible (`0.22` and `0.23`, not `1.0.1` and `1.0.5`) |
 
 `F` is the `--with` path as given. A dependency that is one of your own crates in both is only checked for being
-listed; its version is checked as a crate. If a crate depends on one name at several versions, each needs a
+listed; its version is checked as a crate. A published crate of the same name is still compared. If a crate depends on one name at several versions, each needs a
 compatible one in `F`. `stale` ends with `lock-rules: N shared crate(s), M problem(s)`.
 
 ## Exit codes
