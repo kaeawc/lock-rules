@@ -28,7 +28,7 @@ fn compares_a_commit_with_the_file_on_disk_or_another_commit() {
     assert_eq!(run(&[]), (Some(0), String::new()));
 
     write(package("1.0.0") + &package("2.0.0"));
-    let found = "+ a 2.0.0\n! a: now compiled in 2 versions, 1.0.0 and 2.0.0\n";
+    let found = "+ a 2.0.0\n! a: now locked in 2 versions, 1.0.0 and 2.0.0\n";
     assert_eq!(run(&[]), (Some(1), found.into()), "a lockfile below the repository's root");
     assert_eq!(run(&["--allow-duplicate", "a"]).0, Some(0));
     assert_eq!(run(&["--warn", "source"]), (Some(1), found.into()), "another kind doesn't help");
@@ -57,7 +57,7 @@ fn warns_without_failing() {
     };
     let (code, out, err) = run(&["--warn", "duplicate"]);
     assert_eq!(code, Some(0));
-    assert_eq!(out, "+ a 2.0.0\n? a: now compiled in 2 versions, 1.0.0 and 2.0.0\n");
+    assert_eq!(out, "+ a 2.0.0\n? a: now locked in 2 versions, 1.0.0 and 2.0.0\n");
     assert_eq!(err, "lock-rules: 1 change(s), 0 problem(s), 1 warning(s)\n");
     assert_eq!(run(&[]).2, "lock-rules: 1 change(s), 1 problem(s)\n");
     let sourced = |version: &str, source: &str| package(version) + &format!("source = \"{source}\"\n");
@@ -67,7 +67,7 @@ fn warns_without_failing() {
     let (code, out, err) = run(&["--warn", "duplicate"]);
     assert_eq!(code, Some(1), "a warning doesn't hide a problem");
     let source = "! a 2.0.0: comes from a new source, git+https://github.com/fork/a\n";
-    assert_eq!(out, format!("+ a 2.0.0\n? a: now compiled in 2 versions, 1.0.0 and 2.0.0\n{source}"));
+    assert_eq!(out, format!("+ a 2.0.0\n? a: now locked in 2 versions, 1.0.0 and 2.0.0\n{source}"));
     assert_eq!(err, "lock-rules: 1 change(s), 1 problem(s), 1 warning(s)\n");
     assert_eq!(run(&["--warn", "nonsense"]).0, Some(2), "an unknown kind is a usage error");
 }
@@ -381,7 +381,7 @@ fn names_the_duplicates_that_only_other_duplicates_hold_on_one_line() {
     );
     let out = Command::new(env!("CARGO_BIN_EXE_lock-rules")).current_dir(&root).output().expect("run lock-rules");
     let lines = "+ c 1.0.0 (via r), 2.0.0 (via r)\n+ r 1.0.0 (direct), 2.0.0 (direct)\n\
-        ! r: now compiled in 2 versions, 1.0.0 (direct) and 2.0.0 (direct)\n\
+        ! r: now locked in 2 versions, 1.0.0 (direct) and 2.0.0 (direct)\n\
         ! held only by the duplicates above, and also in several versions: c\n";
     assert_eq!(String::from_utf8_lossy(&out.stdout), lines);
     assert_eq!(String::from_utf8_lossy(&out.stderr), "lock-rules: 2 change(s), 2 problem(s)\n");
@@ -397,8 +397,8 @@ fn prints_findings_as_github_commands() {
     assert_eq!(plain.0, Some(1));
     assert_eq!(github.0, plain.0, "same exit code");
     assert_eq!(github.2, plain.2, "same summary");
-    assert_eq!(plain.1, "+ a 2.0.0\n+ b 1.0.0\n! a: now compiled in 2 versions, 1.0.0 and 2.0.0\n");
-    let error = "::error file=Cargo.lock,title=lock-rules::a: now compiled in 2 versions, 1.0.0 and 2.0.0\n";
+    assert_eq!(plain.1, "+ a 2.0.0\n+ b 1.0.0\n! a: now locked in 2 versions, 1.0.0 and 2.0.0\n");
+    let error = "::error file=Cargo.lock,title=lock-rules::a: now locked in 2 versions, 1.0.0 and 2.0.0\n";
     assert_eq!(github.1, format!("+ a 2.0.0\n+ b 1.0.0\n{error}"));
 
     // A warning and an error together, the warning first.
@@ -500,13 +500,13 @@ fn checks_every_lockfile_it_is_given() {
 
     let [one, same, two] = ["one/Cargo.lock", "same/Cargo.lock", "two/Cargo.lock"];
     let all = ["--lock", one, "--lock", same, "--lock", two];
-    let out = "one/Cargo.lock:\n+ a 2.0.0\n! a: now compiled in 2 versions, 1.0.0 and 2.0.0\ntwo/Cargo.lock:\n~ a 1.0.0 -> 3.0.0\n";
+    let out = "one/Cargo.lock:\n+ a 2.0.0\n! a: now locked in 2 versions, 1.0.0 and 2.0.0\ntwo/Cargo.lock:\n~ a 1.0.0 -> 3.0.0\n";
     let err = "lock-rules: one/Cargo.lock: 1 change(s), 1 problem(s)\nlock-rules: same/Cargo.lock: 0 change(s), 0 problem(s)\n\
                lock-rules: two/Cargo.lock: 1 change(s), 0 problem(s)\n";
     assert_eq!(lock_rules(&root, &all), (Some(1), out.into(), err.into()));
     assert_eq!(lock_rules(&root, &[&all[2..], &["--warn", "duplicate"]].concat()).0, Some(0));
     let (_, github, _) = lock_rules(&root, &[&all[..], &["--github"]].concat());
-    assert!(github.contains("::error file=one/Cargo.lock,title=lock-rules::a: now compiled"), "{github}");
+    assert!(github.contains("::error file=one/Cargo.lock,title=lock-rules::a: now locked"), "{github}");
 
     git(&root, &["commit", "-qam", "changed"]);
     assert_eq!(lock_rules(&root, &[&all[..], &["--base", "HEAD^", "--head", "HEAD"]].concat()), (Some(1), out.into(), err.into()));

@@ -7,7 +7,7 @@ nothing else: no network, no compiling.
 $ lock-rules --base origin/main
 ~ hyper 1.12.0 -> 1.13.1
 + rand 0.10.0 (via hyper)
-! rand: now compiled in 2 versions, 0.9.2 (needed by tokio-util, via tokio) and 0.10.0 (via hyper)
+! rand: now locked in 2 versions, 0.9.2 (needed by tokio-util, via tokio) and 0.10.0 (via hyper)
 lock-rules: 2 change(s), 1 problem(s)
 ```
 
@@ -57,7 +57,7 @@ compare becomes one `::error title=lock-rules::` line on stderr; a wrong argumen
 $ lock-rules --warn duplicate --github
 ~ hyper 1.12.0 -> 1.13.1
 + rand 0.10.0 (via hyper)
-::warning file=Cargo.lock,title=lock-rules::rand: now compiled in 2 versions, 0.9.2 (...) and 0.10.0 (via hyper)
+::warning file=Cargo.lock,title=lock-rules::rand: now locked in 2 versions, 0.9.2 (...) and 0.10.0 (via hyper)
 ::error file=Cargo.lock,title=lock-rules::base64 0.22.1: the checksum changed but the version didn't
 ```
 
@@ -69,7 +69,7 @@ lockfiles have, it says where `--lock` has fallen behind `--with`.
 | `+` `-` `~` | Added, removed, changed version |
 | `+ ... (direct)` `(via a, b)` | An added crate is a direct dependency of one of yours, or is reached from the direct ones named; more than three are cut to `and N more` |
 | `! ... the checksum changed but the version didn't` | The same release now has other contents |
-| `! ... now compiled in 2 versions` | The change added a duplicate; ones already there don't count. Each version says who holds it: `needed by` the crates right above it, with their version if they have several and left out when `via` says the same, and `direct` or `via` as on a `+` line |
+| `! ... now locked in 2 versions` | The change added a duplicate; ones already there don't count. Each version says who holds it: `needed by` the crates right above it, with their version if they have several and left out when `via` says the same, and `direct` or `via` as on a `+` line |
 | `! held only by the duplicates above, and also in several versions: a, b` | New duplicates that only other new duplicates hold, all on this one line: look at the ones above first |
 | `! ... comes from a new source` | A registry or git repository the old lockfile didn't use |
 | `? ...` | A duplicate or new source that `--warn` turned into a warning; listed after the changes, before the problems, and counted in the summary only when there are some |
@@ -117,6 +117,10 @@ quote any part of the lockfile.
 
 - It doesn't know about advisories, licenses or bans. Keep
   [cargo-deny](https://embarkstudios.github.io/cargo-deny/) on every dependency change.
+- "Locked in 2 versions" doesn't always mean compiled twice: cargo also locks packages that nothing turns on.
+  `cargo tree --workspace --all-features --target all -i num-bigint@0.4.8` prints nothing for one that is never built. With
+  `cargo tree` on 18 lockfiles of 9 repositories (2026-12-13), 26 of 259 duplicates are never built in two versions
+  ([which, and the command](https://github.com/kaeawc/lock-rules/issues/40#issuecomment-7672353987)).
 - The lockfile doesn't say whether a dependency is for dev, build or one platform, so all of them count when naming what brought a crate in.
 - A crate reached only through a `[replace]` isn't explained.
 - In a `pre-merge-commit` hook, git doesn't say yet what is being merged, so it counts as the branch's change. A
