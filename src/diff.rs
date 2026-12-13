@@ -1,6 +1,6 @@
 //! Reads lockfiles and compares them.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::Deserialize;
 
@@ -31,7 +31,11 @@ type Versions = BTreeMap<(String, Option<String>), Option<String>>;
 #[derive(Debug)]
 pub struct Lock {
     crates: BTreeMap<String, Versions>,
+    /// The packages of each name, by version. A name can have thousands of versions in a crafted file.
+    by_name: HashMap<String, BTreeMap<String, Vec<usize>>>,
     pub(crate) packages: Vec<Package>,
+    /// For each package, where its name comes in name order: much faster to sort by than the name.
+    rank: Vec<usize>,
 }
 
 impl Lock {
@@ -46,7 +50,8 @@ impl Lock {
             return Err(Error(format!("lockfile version {} isn't supported (3 and 4 are)", file.version)));
         }
         let mut crates: BTreeMap<String, Versions> = BTreeMap::new();
-        for p in &file.package {
+        let mut by_name: HashMap<String, BTreeMap<String, Vec<usize>>> = HashMap::new();
+        for (i, p) in file.package.iter().enumerate() {
             // These are printed: a line break could forge a line, and GitHub obeys `##[command]` anywhere in one.
             for text in [Some(&p.name), Some(&p.version), p.source.as_ref()].into_iter().flatten() {
                 let forged = text.contains(char::is_control) || text.contains("##[");
@@ -55,8 +60,11 @@ impl Lock {
                 }
             }
             crates.entry(p.name.clone()).or_default().insert((p.version.clone(), p.source.clone()), p.checksum.clone());
+            by_name.entry(p.name.clone()).or_default().entry(p.version.clone()).or_default().push(i);
         }
-        Ok(Self { crates, packages: file.package })
+        let ranks: HashMap<&str, usize> = crates.keys().enumerate().map(|(rank, name)| (name.as_str(), rank)).collect();
+        let rank = file.package.iter().map(|p| ranks[p.name.as_str()]).collect();
+        Ok(Self { crates, by_name, packages: file.package, rank })
     }
 
     fn sources(&self) -> BTreeSet<&str> {
@@ -65,10 +73,6 @@ impl Lock {
 
     /// For each package, the packages it depends on.
     pub(crate) fn dependencies(&self) -> Result<Vec<Vec<usize>>, Error> {
-        let mut by_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-        for (i, p) in self.packages.iter().enumerate() {
-            by_name.entry(&p.name).or_default().push(i);
-        }
         let mut found = vec![Vec::new(); self.packages.len()];
         for (i, p) in self.packages.iter().enumerate() {
             for entry in &p.dependencies {
@@ -77,17 +81,13 @@ impl Lock {
                 let (name, version) = (parts.next().unwrap_or_default(), parts.next());
                 // A third part that isn't wrapped in parentheses is no source at all: it matches nothing.
                 let source = parts.next().map(|s| s.strip_prefix('(').and_then(|s| s.strip_suffix(')')));
-                let mut hits: Vec<usize> = by_name
-                    .get(name)
-                    .into_iter()
-                    .flatten()
-                    .copied()
-                    .filter(|&j| {
-                        let q = &self.packages[j];
-                        version.is_none_or(|v| q.version == v)
-                            && source.is_none_or(|s| s.is_some_and(|s| q.source.as_deref().map(no_commit) == Some(s)))
-                    })
-                    .collect();
+                let from =
+                    |&j: &usize| source.is_none_or(|s| s.is_some_and(|s| self.packages[j].source.as_deref().map(no_commit) == Some(s)));
+                let versions = self.by_name.get(name);
+                let mut hits: Vec<usize> = match version {
+                    Some(version) => versions.and_then(|v| v.get(version)).into_iter().flatten().copied().filter(from).collect(),
+                    None => versions.into_iter().flat_map(BTreeMap::values).flatten().copied().collect(),
+                };
                 // Our own crate and a published one can share a name and version; Cargo leaves ours without a source.
                 if hits.len() > 1 && version.is_some() && source.is_none() {
                     hits.retain(|&j| self.packages[j].source.is_none());
@@ -146,24 +146,28 @@ impl Lock {
         if found[package].iter().any(|&d| own(d)) {
             return Some(vec![]);
         }
-        let (mut names, mut seen, mut todo) = (BTreeSet::new(), BTreeSet::from([package]), vec![package]);
+        let (mut direct, mut seen, mut todo) = (Vec::new(), vec![false; self.packages.len()], vec![package]);
+        seen[package] = true;
         while let Some(i) = todo.pop() {
             for &d in &found[i] {
-                if own(d) && !own(i) {
-                    names.insert(self.packages[i].name.as_str());
+                if own(d) && !own(i) && direct.last() != Some(&i) {
+                    direct.push(i);
                 }
                 // Past our own crates too: one can patch a crate that a published one depends on.
-                if seen.insert(d) {
+                if !seen[d] {
+                    seen[d] = true;
                     todo.push(d);
                 }
             }
         }
-        (!names.is_empty()).then(|| names.into_iter().collect())
+        direct.sort_unstable_by_key(|&i| self.rank[i]);
+        direct.dedup_by_key(|i| self.rank[*i]);
+        (!direct.is_empty()).then(|| direct.into_iter().map(|i| self.packages[i].name.as_str()).collect())
     }
 
     /// The package with this name, version and source.
     fn find(&self, name: &str, (version, source): &(String, Option<String>)) -> Option<usize> {
-        self.packages.iter().position(|p| p.name == name && p.version == *version && p.source == *source)
+        self.by_name.get(name)?.get(version)?.iter().copied().find(|&i| self.packages[i].source == *source)
     }
 }
 
