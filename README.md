@@ -79,6 +79,8 @@ compatible one in `F`. `stale` ends with `lock-rules: N shared crate(s), M probl
 
 ## As a library
 
+From version 0.4:
+
 ```toml
 lock-rules = { version = "0.4", default-features = false }   # without what only the command needs
 ```
@@ -92,8 +94,11 @@ let report = compare(&old, &new, &["syn".to_owned()], &[Kind::Duplicate])?;
 ```
 
 `stale(&lock, &with, "Cargo.lock")` is the other check. The library takes text and returns its answer: it doesn't read
-files, run git, print or exit. A finding comes without the `?` or `!` in front. An error can quote the lockfile, so
-escape it before printing it.
+files, run git, print or exit.
+
+A finding comes without the `?` or `!` in front, so it starts with a name from the lockfile, which can look like a
+GitHub command (`::error::`) or hold markup. Put something in front of it in a log, and escape it elsewhere. An error can
+quote any part of the lockfile.
 
 ## Exit codes
 

@@ -3,6 +3,10 @@
 //! This is the library behind the `lock-rules` command. It takes a lockfile's text and returns its answer: it doesn't
 //! read files, run git, print or exit. Turn the default features off to leave out what only the command needs.
 //!
+//! Changes, findings and errors are lines for people, and a later version may word them differently. They hold names from
+//! the lockfile, and a finding starts with one. A package can be called `::error::x`, which GitHub obeys at the start of a
+//! line, or hold markup. So put something in front of a line in a log, as the command does, and escape it for anything else.
+//!
 //! The time can grow with the square of the number of packages. A real lockfile takes milliseconds, but limit the size of
 //! one that you don't trust: a crafted one of 1 MB can take many seconds.
 //!
@@ -34,7 +38,7 @@ pub use stale::{Stale, stale};
 
 /// Why a lockfile can't be read or compared.
 ///
-/// Its text can quote the lockfile, so escape it before it goes to a terminal or a CI log.
+/// Its text can quote any part of the lockfile, control characters too, so escape it before you print it.
 #[derive(Debug)]
 pub struct Error(String);
 

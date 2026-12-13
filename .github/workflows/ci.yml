@@ -73,11 +73,13 @@ jobs:
         run: |
           set -euo pipefail
           version=$(cargo metadata --no-deps --locked --format-version 1 | jq -r '.packages[0].version')
-          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
-          if [[ "$latest" == "v$version" ]]; then
-            echo "$latest is released: nothing to compare"
+          tagged=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$version" \
+            --jq "any(.[]; .ref == \"refs/tags/v$version\")")
+          if [[ "$tagged" == true ]]; then
+            echo "$version is released: nothing to compare"
             exit 0
           fi
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
           git fetch --quiet --depth 1 origin "refs/tags/$latest:refs/tags/$latest"
           library=$(git ls-tree "$latest" src/lib.rs)
           if [[ -z "$library" ]]; then

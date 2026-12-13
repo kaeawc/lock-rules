@@ -23,8 +23,8 @@ check that runs on main. Don't grow into cargo-deny: no advisories, licenses or 
 - A new dependency needs a reason: `default-features = false`, only the features used, one version
   of every crate (`deny.toml`).
 - No `unsafe`.
-- What is `pub` in the library is a promise. Breaking it needs the middle version number raised; CI compares a new
-  version with the last release.
+- What is `pub` in the library is a promise. Breaking it needs the middle version number raised. CI compares a new
+  version with the last release, but doesn't notice a changed type: look for that yourself.
 - Unit tests live in the module. `tests/cli.rs` runs the built binary, `tests/library.rs` uses only the public API.
   Tests write only under `CARGO_TARGET_TMPDIR`.
 - A number in the README names the machine, the date and the command that reproduces it.
@@ -35,7 +35,8 @@ check that runs on main. Don't grow into cargo-deny: no advisories, licenses or 
 cargo fmt --check && cargo lint && cargo t
 ```
 
-CI also runs `cargo deny`, `cargo shear`, actionlint, zizmor, shellcheck, typos and `repo-rules check`, which holds
+CI also runs the example in the library's docs (`cargo test --doc`), `cargo semver-checks` on a version that isn't
+released yet, `cargo deny`, `cargo shear`, actionlint, zizmor, shellcheck, typos and `repo-rules check`, which holds
 the rules here that text can check (`repo-rules.toml`). `ci` is the one check to require.
 
 ## Releasing

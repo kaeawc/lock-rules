@@ -37,8 +37,8 @@ pub struct Lock {
 impl Lock {
     /// Reads the text of a lockfile, version 3 or 4.
     ///
-    /// Fails if a package's name, version or source holds a control character or `##[`: both could forge a line of output
-    /// where a report is printed.
+    /// Fails if a package's name, version or source holds a control character or `##[`, which could forge output wherever it
+    /// is printed. Other text passes, so see the [crate's page](crate) before printing a name.
     pub fn parse(text: &str) -> Result<Self, Error> {
         let file: File = toml::from_str(text).map_err(|e| Error(e.to_string()))?;
         // Versions 1 and 2 keep checksums elsewhere, so a changed one would go unseen.
@@ -243,7 +243,8 @@ pub enum Kind {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Report {
-    /// What the change did, by crate name: `+ a 1.0.0` was added, `- a 1.0.0` removed, `~ a 1.0.0 -> 1.0.1` changed.
+    /// What the change did, one line for each crate: `+ a 1.0.0 (via b)` was added, `- a 1.0.0` removed, and
+    /// `~ a 1.0.0 -> 1.0.1` changed. What is in brackets says who brought it in: `direct`, or your direct dependencies.
     pub changes: Vec<String>,
     /// Findings of a [`Kind`] that the caller wanted as warnings.
     pub warnings: Vec<String>,
@@ -261,7 +262,7 @@ impl Report {
 /// What changed from `old` to `new`, and which parts need a person. What `old` already had isn't reported.
 ///
 /// More versions of a crate in `allow_duplicate` are accepted. Findings of a kind in `warn` become warnings; a checksum
-/// that changed without the version is always a problem.
+/// that changed without the version is always a problem. If `old` had no source at all, no source counts as new.
 ///
 /// Fails if an entry in a package's `dependencies` in `new` matches no package, or several.
 pub fn compare(old: &Lock, new: &Lock, allow_duplicate: &[String], warn: &[Kind]) -> Result<Report, Error> {
