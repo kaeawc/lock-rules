@@ -258,6 +258,43 @@ fn says_which_side_has_no_lockfile() {
 }
 
 #[test]
+fn a_path_git_does_not_know_is_never_compared() {
+    let root = repo("unknown-path", &["a"]);
+    let lock = |checksum: u8| {
+        std::fs::write(
+            root.join("Cargo.lock"),
+            format!("version = 4\n[[package]]\nname = \"a\"\nversion = \"1.0.0\"\nsource = \"r\"\nchecksum = \"{checksum}\"\n"),
+        )
+        .expect("write");
+    };
+    lock(1);
+    git(&root, &["commit", "-qam", "sourced"]);
+    lock(2);
+    assert_eq!(lock_rules(&root, &[]).0, Some(1));
+    std::fs::copy(root.join("Cargo.lock"), root.join("new.lock")).expect("copy");
+    let absolute = root.join("Cargo.lock");
+    // A folder between two lockfiles doesn't shift git's answers, and a wrong path doesn't hide the right one.
+    std::fs::create_dir(root.join("folder")).expect("mkdir");
+    std::fs::write(root.join("folder/file"), "").expect("write");
+    git(&root, &["add", "folder"]);
+    git(&root, &["commit", "-qm", "folder"]);
+    let (code, out, _) = lock_rules(&root, &["--lock", "folder", "--lock", "Cargo.lock"]);
+    assert_eq!(
+        (code, out.as_str()),
+        (
+            Some(2),
+            "Cargo.lock:
+! a 1.0.0: the checksum changed but the version didn't
+"
+        )
+    );
+    for path in ["new.lock", absolute.to_str().expect("text")] {
+        let (code, out, _) = lock_rules(&root, &["--lock", path]);
+        assert_eq!((code, out.as_str()), (Some(2), ""), "{path}");
+    }
+}
+
+#[test]
 fn leaves_out_what_an_unfinished_merge_brings_in() {
     let root = repo("merging", &["a"]);
     git(&root, &["switch", "-qc", "side"]);
@@ -439,5 +476,45 @@ fn github_has_no_old_style_command_to_obey() {
             assert_eq!((code, out.as_str()), (Some(2), ""), "{args:?}");
             assert!(err.contains("## [stop-commands]x") && !err.contains("##[") && !err.contains('\r'), "{err:?}");
         }
+    }
+}
+
+#[test]
+fn checks_every_lockfile_it_is_given() {
+    let root = repo("several", &["a"]);
+    let write = |dir: &str, crates: &[&str]| {
+        std::fs::create_dir_all(root.join(dir)).expect("mkdir");
+        let package = |c: &&str| format!("[[package]]\nname = \"a\"\nversion = \"{c}\"\n");
+        std::fs::write(root.join(dir).join("Cargo.lock"), format!("version = 4\n{}", crates.iter().map(package).collect::<String>()))
+            .expect("write");
+    };
+    for dir in ["one", "same", "two"] {
+        write(dir, &["1.0.0"]);
+    }
+    // A directory's content isn't a lockfile, and what follows it still is.
+    write("folder/Cargo.lock", &["1.0.0"]);
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "several"]);
+    write("one", &["1.0.0", "2.0.0"]);
+    write("two", &["3.0.0"]);
+
+    let [one, same, two] = ["one/Cargo.lock", "same/Cargo.lock", "two/Cargo.lock"];
+    let all = ["--lock", one, "--lock", same, "--lock", two];
+    let out = "one/Cargo.lock:\n+ a 2.0.0\n! a: now compiled in 2 versions, 1.0.0 and 2.0.0\ntwo/Cargo.lock:\n~ a 1.0.0 -> 3.0.0\n";
+    let err = "lock-rules: one/Cargo.lock: 1 change(s), 1 problem(s)\nlock-rules: same/Cargo.lock: 0 change(s), 0 problem(s)\n\
+               lock-rules: two/Cargo.lock: 1 change(s), 0 problem(s)\n";
+    assert_eq!(lock_rules(&root, &all), (Some(1), out.into(), err.into()));
+    assert_eq!(lock_rules(&root, &[&all[2..], &["--warn", "duplicate"]].concat()).0, Some(0));
+    let (_, github, _) = lock_rules(&root, &[&all[..], &["--github"]].concat());
+    assert!(github.contains("::error file=one/Cargo.lock,title=lock-rules::a: now compiled"), "{github}");
+
+    git(&root, &["commit", "-qam", "changed"]);
+    assert_eq!(lock_rules(&root, &[&all[..], &["--base", "HEAD^", "--head", "HEAD"]].concat()), (Some(1), out.into(), err.into()));
+    // One that can't be compared doesn't hide the others.
+    for lost in ["missing.lock", "folder/Cargo.lock"] {
+        let (code, out, err) = lock_rules(&root, &["--base", "HEAD^", "--head", "HEAD", "--lock", lost, "--lock", two, "--lock", one]);
+        assert_eq!(code, Some(2));
+        assert!(out.starts_with("two/Cargo.lock:\n~ a 1.0.0 -> 3.0.0\none/Cargo.lock:\n"), "{out}");
+        assert!(err.contains(&format!(":./{lost}\n")) && err.lines().count() == 3, "{err}");
     }
 }
