@@ -208,6 +208,33 @@ fn cant_compare_without_a_merge_base_or_a_commit() {
 }
 
 #[test]
+fn an_empty_commit_or_an_option_is_an_error() {
+    let root = repo("empty", &["a"]);
+    commit(&root, &["a", "b"], "add b");
+    // git takes a missing side of `...` as HEAD, which would compare HEAD with itself and pass.
+    for args in [&["--base", ""][..], &["--base", "HEAD^", "--head", ""], &["--base=--all"], &["--base", "HEAD^", "--lock", "a\nb"]] {
+        let (code, out, err) = lock_rules(&root, args);
+        assert!(code == Some(2) && out.is_empty() && !err.is_empty(), "{args:?}: {out}{err}");
+    }
+    assert_eq!(lock_rules(&root, &["--base", "HEAD^", "--head", ":/add b"]).1, "+ b 1.0.0\n", "a commit by its message");
+}
+
+#[test]
+fn says_which_side_has_no_lockfile() {
+    let root = repo("no-lockfile", &["a"]);
+    let old = root.join("old.lock");
+    std::fs::copy(root.join("Cargo.lock"), &old).expect("copy");
+    git(&root, &["add", "old.lock"]);
+    git(&root, &["commit", "-q", "-m", "another lockfile"]);
+    git(&root, &["rm", "-q", "old.lock"]);
+    git(&root, &["commit", "-q", "-m", "and without it"]);
+    for (args, at_base) in [(["--base", "HEAD~2", "--head", "HEAD^"], true), (["--base", "HEAD^", "--head", "HEAD"], false)] {
+        let (code, _, err) = lock_rules(&root, &[&args[..], &["--lock", "old.lock"]].concat());
+        assert!(code == Some(2) && err.contains("old.lock") && err.contains("the merge base") == at_base, "{args:?}: {err}");
+    }
+}
+
+#[test]
 fn leaves_out_what_an_unfinished_merge_brings_in() {
     let root = repo("merging", &["a"]);
     git(&root, &["switch", "-qc", "side"]);
