@@ -42,6 +42,16 @@ pub struct Lock {
 /// name turned 1 MB into 1.2 GB of text. crates.io allows 64.
 const LONGEST: usize = 128;
 
+/// The most text an answer can hold, in bytes. Many findings can still repeat the same names. Nobody reads this much, and a
+/// real change is far below it.
+const MOST: usize = 4_000_000;
+
+/// Fails if these lines are more than anyone can use.
+pub(crate) fn readable<'a>(lines: impl IntoIterator<Item = &'a String>) -> Result<(), Error> {
+    let size: usize = lines.into_iter().map(String::len).sum();
+    if size > MOST { Err(Error(format!("the answer has {size} bytes of text, more than {MOST}"))) } else { Ok(()) }
+}
+
 impl Lock {
     /// Reads the text of a lockfile, version 3 or 4.
     ///
@@ -280,7 +290,8 @@ impl Report {
 /// More versions of a crate in `allow_duplicate` are accepted. Findings of a kind in `warn` become warnings; a checksum
 /// that changed without the version is always a problem. If `old` had no source at all, no source counts as new.
 ///
-/// Fails if an entry in a package's `dependencies` in `new` matches no package, or several.
+/// Fails if an entry in a package's `dependencies` in `new` matches no package, or several, or if the report would hold more
+/// than 4 MB of text.
 pub fn compare(old: &Lock, new: &Lock, allow_duplicate: &[String], warn: &[Kind]) -> Result<Report, Error> {
     let found = new.dependents()?;
     let mut report = Report::default();
@@ -347,6 +358,7 @@ pub fn compare(old: &Lock, new: &Lock, allow_duplicate: &[String], warn: &[Kind]
             format!("held only by the duplicates above, and also in several versions: {}", names.join(", ")),
         );
     }
+    readable(report.changes.iter().chain(&report.warnings).chain(&report.problems))?;
     Ok(report)
 }
 
@@ -391,6 +403,30 @@ mod tests {
         let long = "é".repeat(50_000);
         assert_eq!(parse(&long, "1.0.0").unwrap_err(), format!("a package's name has 100000 bytes, more than 128: {quoted}"));
         assert_eq!(parse("a", &long).unwrap_err(), format!("a package's version has 100000 bytes, more than 128: {quoted}"));
+    }
+
+    #[test]
+    fn an_answer_over_4_mb_is_refused() {
+        // Each version of `x` repeats three long names.
+        let holders = ["a", "b", "c"].map(|n| n.repeat(128));
+        let text = |versions: usize| {
+            let deps: Vec<String> = (0..versions).map(|v| format!("x {v}.0.0")).collect();
+            let package = |name: &str, version: &str, rest: &str| format!("[[package]]\nname = '{name}'\nversion = '{version}'\n{rest}\n");
+            let mut text = format!("version = 4\n{}", package("app", "1.0.0", &format!("dependencies = {holders:?}")));
+            for name in &holders {
+                text += &package(name, "1.0.0", &format!("source = 'r'\ndependencies = {deps:?}"));
+            }
+            (0..versions).for_each(|v| text += &package("x", &format!("{v}.0.0"), "source = 'r'"));
+            text
+        };
+        let size = |versions: usize| {
+            let report = compare(&Lock::parse("version = 4").unwrap(), &Lock::parse(&text(versions)).unwrap(), &[], &[]);
+            report.map(|r| r.changes.iter().chain(&r.problems).map(String::len).sum::<usize>())
+        };
+        let few = size(1000).unwrap();
+        assert!((500_000..MOST).contains(&few), "{few}");
+        let error = size(10_000).unwrap_err().to_string();
+        assert!(error.starts_with("the answer has ") && error.ends_with(" bytes of text, more than 4000000"), "{error}");
     }
 
     #[test]

@@ -8,7 +8,7 @@
 //! line, or hold markup. So put something in front of a line in a log, as the command does, and escape it for anything else.
 //!
 //! The time can grow with the number of packages times the number of dependencies. A real lockfile takes milliseconds, but
-//! limit the size of one that you don't trust: a crafted one of 1 MB can take seconds.
+//! limit the size of one that you don't trust: a crafted one of 1 MB can take seconds. An answer never holds more than 4 MB.
 //!
 //! ```
 //! use lock_rules::{Kind, Lock, compare};
