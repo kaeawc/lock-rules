@@ -42,7 +42,7 @@ impl Lock {
             // These are printed: a line break could forge a line, and GitHub obeys `##[command]` anywhere in one.
             for text in [Some(&p.name), Some(&p.version), p.source.as_ref()].into_iter().flatten() {
                 let forged = text.contains(char::is_control) || text.contains("##[");
-                ensure!(!forged, "package {:?}: control character or `##[` in {text:?}", p.name);
+                ensure!(!forged, "package {:?}: {text:?} holds a control character or a GitHub command", p.name);
             }
             crates.entry(p.name.clone()).or_default().insert((p.version.clone(), p.source.clone()), p.checksum.clone());
         }

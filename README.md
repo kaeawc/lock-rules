@@ -56,7 +56,7 @@ $ lock-rules --warn duplicate --github
 ::error file=Cargo.lock,title=lock-rules::base64 0.22.1: the checksum changed but the version didn't
 ```
 
-`stale` takes only these flags and `--github`, and reads both files from disk. For each crate of yours (no `source`) that both
+`stale` takes only `--lock`, `--with` and `--github`, and reads both files from disk. For each crate of yours (no `source`) that both
 lockfiles have, it says where `--lock` has fallen behind `--with`.
 
 | Line | Meaning |
