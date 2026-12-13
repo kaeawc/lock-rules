@@ -132,13 +132,10 @@ fn check_change(cli: &Cli) -> anyhow::Result<ExitCode> {
         // Both are taken before either is judged, so that the next lockfile starts at its own.
         let old = next_file(&mut files, &start, lock);
         let new = match &cli.head {
-            Some(_) => {
-                next_file(&mut files, &head, lock).and_then(|text| text.with_context(|| format!("git has no file {}", object(&head, lock))))
-            }
+            Some(_) => next_file(&mut files, &head, lock),
             None => std::fs::read_to_string(lock).with_context(|| format!("read {}", lock.display())),
         };
-        // A lockfile that the change adds: everything in it is new.
-        let old = old.and_then(|text| Ok(Lock::parse(text.as_deref().unwrap_or("version = 4"))?));
+        let old = old.and_then(|text| Ok(Lock::parse(&text)?));
         let old = old.with_context(|| format!("{} at {start}, the merge base with {}", lock.display(), cli.base));
         let new = new.and_then(|text| Lock::parse(&text).with_context(|| format!("{}", lock.display())));
         worst = worst.max(match judge(cli, lock, old, new) {
@@ -259,8 +256,7 @@ fn said_about(mut files: Child, commits: &[&String], locks: &[PathBuf]) -> anyho
 }
 
 /// Takes the next answer off `files`: `<id> <type> <size>`, the content and a line break, or one line if git has none.
-/// `None` if there is no such file.
-fn next_file(files: &mut &[u8], commit: &str, lock: &Path) -> anyhow::Result<Option<String>> {
+fn next_file(files: &mut &[u8], commit: &str, lock: &Path) -> anyhow::Result<String> {
     let object = object(commit, lock);
     let end = files.iter().position(|&b| b == b'\n').with_context(|| format!("git said nothing about {object}"))?;
     let line = String::from_utf8_lossy(&files[..end]).into_owned();
@@ -268,14 +264,12 @@ fn next_file(files: &mut &[u8], commit: &str, lock: &Path) -> anyhow::Result<Opt
     let parts: Vec<&str> = line.split(' ').collect();
     let (kind, size) = match parts[..] {
         [_, kind @ ("blob" | "tree" | "commit" | "tag"), size] => (kind, size.parse::<usize>()?),
-        // git says `missing` too for a file whose content it lacks, as in a partial clone.
-        _ if said(&git(&["ls-tree", commit, "--", &format!("./{}", lock.display())])?)?.is_empty() => return Ok(None),
         _ => bail!("git has no file {object}"),
     };
     let content = files.get(..size).with_context(|| format!("git stopped inside {object}"))?;
     *files = files.get(size + 1..).unwrap_or_default();
     ensure!(kind == "blob", "git has no file {object}");
-    String::from_utf8(content.to_vec()).map(Some).with_context(|| format!("{object} isn't UTF-8"))
+    String::from_utf8(content.to_vec()).with_context(|| format!("{object} isn't UTF-8"))
 }
 
 /// `./` makes git read the path from the current directory, not from the repository's root.

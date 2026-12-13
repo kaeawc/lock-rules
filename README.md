@@ -42,7 +42,7 @@ request's merge commit with `fetch-depth: 2`; anything else needs the full histo
 With several `--lock`, each is checked even if another one fails. The changes of each come after a line with its path, and
 its summary names it. The highest exit code counts.
 
-A lockfile that the change adds is compared with an empty one: all its crates are new, and so is every duplicate.
+A lockfile that the change adds has nothing to be compared with: exit 2. List it in CI once it is on `main`.
 
 Use `--warn` where cargo-deny decides duplicates and sources by its own list of exceptions: the change is still shown,
 and the verdict is left to cargo-deny. A changed checksum can't be a warning, and neither can anything `stale` finds.
@@ -111,7 +111,7 @@ quote any part of the lockfile.
 | --- | --- |
 | 0 | Nothing needs a person |
 | 1 | Something does |
-| 2 | Can't compare: no such commit, no such lockfile on the new side, no merge base of `--base` and the new side, several, or a shallow clone that can't tell, a lockfile version other than 3 and 4, or a `dependencies` entry in the new lockfile that matches no package or several. `stale`: such an entry in either lockfile, a version it can't read, no crate of yours in both, several of one name, or one file given twice. Either: a control character or `##[` in a package's name, version or source, which could forge output, a name or version longer than 128 bytes, or an answer of more than 4 MB |
+| 2 | Can't compare: no such commit or file, no merge base of `--base` and the new side, several, or a shallow clone that can't tell, a lockfile version other than 3 and 4, or a `dependencies` entry in the new lockfile that matches no package or several. `stale`: such an entry in either lockfile, a version it can't read, no crate of yours in both, several of one name, or one file given twice. Either: a control character or `##[` in a package's name, version or source, which could forge output, a name or version longer than 128 bytes, or an answer of more than 4 MB |
 
 ## Limits
 
