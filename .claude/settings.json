@@ -1,0 +1,26 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__hive__hive_workers",
+      "Bash(shellcheck *)",
+      "mcp__hive__hive_follow",
+      "Bash(xcrun simctl list *)",
+      "Bash(uuidgen)",
+      "mcp__ccd_pr__get_status",
+      "mcp__ccd_session_mgmt__list_events",
+      "mcp__hive__hive_find_sessions",
+      "mcp__hive__hive_read_session",
+      "Bash(memory_pressure)",
+      "Bash(typos)",
+      "mcp__ccd_session_mgmt__list_sessions",
+      "Bash(sysctl -n hw.ncpu)",
+      "mcp__hive__hive_list_snapshots",
+      "Bash(adb devices)",
+      "Bash(launchctl list)",
+      "mcp__hive__hive_search_docs",
+      "Bash(actionlint)",
+      "mcp__hive__hive_read_doc",
+      "Bash(sysctl -n vm.loadavg)"
+    ]
+  }
+}
