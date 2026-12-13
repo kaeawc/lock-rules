@@ -588,16 +588,22 @@ mod tests {
     fn a_holder_with_several_versions_is_named_with_its_version() {
         let new = [
             p("app", "0.1.0", "", &["u", "t", "x 2.0.0"]),
-            p("t", "1.0.0", REGISTRY, &["m 1.0.0"]),
-            p("u", "1.0.0", REGISTRY, &["m 2.0.0"]),
-            p("m", "1.0.0", REGISTRY, &["x 1.0.0"]),
-            p("m", "2.0.0", REGISTRY, &["x 1.0.0"]),
+            p("t", "1.0.0", REGISTRY, &["m 0.9.0"]),
+            p(
+                "u",
+                "1.0.0",
+                REGISTRY,
+                &["m 0.10.0 (registry+https://github.com/rust-lang/crates.io-index)", "m 0.10.0 (git+https://github.com/o/m)"],
+            ),
+            p("m", "0.10.0", REGISTRY, &["x 1.0.0"]),
+            p("m", "0.10.0", "git+https://github.com/o/m#1", &["x 1.0.0"]),
+            p("m", "0.9.0", REGISTRY, &["x 1.0.0"]),
             p("x", "1.0.0", REGISTRY, &[]),
             p("x", "2.0.0", REGISTRY, &[]),
         ];
         let lines = [
-            "! m: now compiled in 2 versions, 1.0.0 (via t) and 2.0.0 (via u)",
-            "! x: now compiled in 2 versions, 1.0.0 (needed by m 1.0.0, m 2.0.0, via t, u) and 2.0.0 (direct)",
+            "! m: now compiled in 3 versions, 0.9.0 (via t) and 0.10.0 (via u) and 0.10.0 (via u)",
+            "! x: now compiled in 2 versions, 1.0.0 (needed by m 0.9.0, m 0.10.0, via t, u) and 2.0.0 (direct)",
         ];
         assert_eq!(duplicates(&new), lines);
     }
