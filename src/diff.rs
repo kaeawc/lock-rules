@@ -162,7 +162,7 @@ impl Lock {
         }
         direct.sort_unstable_by_key(|&i| self.rank[i]);
         direct.dedup_by_key(|i| self.rank[*i]);
-        (!direct.is_empty()).then(|| direct.into_iter().map(|i| self.packages[i].name.as_str()).collect())
+        (direct.len() > 1).then(|| direct.into_iter().map(|i| self.packages[i].name.as_str()).collect())
     }
 
     /// The package with this name, version and source.
