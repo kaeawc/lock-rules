@@ -81,7 +81,7 @@ jobs:
     steps:
       # The code, the pinned toolchain and the dependencies, at the same time. A cache that fails is a warning. This commit
       # pins the binary of 0.2.0; the release's own tag pins an older one.
-      - uses: tinkworks/ci-setup@732b23b2e6dccd7ae8a5092e99941f91b06e0c21 # v0.3.0
+      - uses: tinkworks/ci-setup@96630f5243da7eb4bdb554306fd09ac221162113 # v0.3.5
         id: setup
         with:
           sha: ${{ inputs.ref }}
@@ -159,15 +159,19 @@ jobs:
       # Nothing here compiles, so the runner's own cargo will do, and no toolchain is downloaded.
       RUSTUP_TOOLCHAIN: stable
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The code, and the sibling tools at the versions ci-setup pins; nothing here compiles.
+      - uses: tinkworks/ci-setup@96630f5243da7eb4bdb554306fd09ac221162113 # v0.3.5
         with:
-          persist-credentials: false
-          ref: ${{ inputs.ref }}
+          sha: ${{ inputs.ref }}
           fetch-depth: 0 # with the tags, to tell whether a version was released
+          skip: toolchain deps
+          tools: |
+            release-plan
+            repo-rules
       - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: cargo-deny@0.22.2,cargo-shear@1.14.1,shellcheck@0.11.0,typos@1.53.0,zizmor@1.33.1
-      - name: Install actionlint, release-plan and repo-rules
+      - name: Install actionlint
         run: |
           while read -r tool sha256 release; do
             curl -fsSL --retry 3 -o "$RUNNER_TEMP/$tool.tar.gz" "https://github.com/$release"
@@ -175,15 +179,13 @@ jobs:
             tar -xzf "$RUNNER_TEMP/$tool.tar.gz" -C "$RUNNER_TEMP" "$tool"
           done <<'EOF'
           actionlint 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8 rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
-          release-plan 9eaf91dbee7eab8a372df5dcb2712b0709ad530aa943b953a1c7032443326536 tinkworks/release-plan/releases/download/v0.2.1/release-plan-x86_64-unknown-linux-musl-v0.2.1.tar.gz
-          repo-rules 135c6b4ac2f2259aa7c38ecf63c64f6c6be1165672cdca8b7705a201e1c8cb68 tinkworks/repo-rules/releases/download/v0.3.0/repo-rules-x86_64-unknown-linux-musl-v0.3.0.tar.gz
           EOF
       - run: cargo deny --locked check
-      - run: '"$RUNNER_TEMP/repo-rules" check'
+      - run: repo-rules check
       # Merging a version change publishes it, so say so before the merge.
       - if: github.event_name == 'pull_request'
         run: |
-          plan=$("$RUNNER_TEMP/release-plan" pr --branch "$HEAD_REF" --base HEAD^1)
+          plan=$(release-plan pr --branch "$HEAD_REF" --base HEAD^1)
           echo "$plan"
           why=$(sed -n 's/^why=//p' <<<"$plan")
           if [[ "$why" == "merging this releases: "* || "$why" == *"there is no v"*" tag here"* ]]; then
