@@ -565,3 +565,15 @@ fn a_brace_in_a_string_or_comment_is_no_inline_table() {
         assert!(code.is_some() && !err.contains("inline table") && !err.contains("panicked"), "{name}: {code:?} {err}");
     }
 }
+
+#[test]
+fn license_is_fsl_everywhere() {
+    let root = env!("CARGO_MANIFEST_DIR");
+    let read = |name: &str| std::fs::read_to_string(format!("{root}/{name}")).unwrap();
+    assert!(read("Cargo.toml").contains("license = \"FSL-1.1-ALv2\""));
+    assert!(read("LICENSE-FSL.md").contains("Copyright 2026 Jason Pearson"));
+    assert!(read("README.md").contains("FSL-1.1-ALv2"));
+    for old in ["LICENSE-MIT", "LICENSE-APACHE", "LICENSE"] {
+        assert!(!std::path::Path::new(&format!("{root}/{old}")).exists(), "{old}");
+    }
+}
