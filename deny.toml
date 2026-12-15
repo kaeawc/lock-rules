@@ -7,6 +7,8 @@ yanked = "deny"
 [licenses]
 allow = ["Apache-2.0", "MIT", "Unicode-3.0"]
 unused-allowed-license = "allow"
+# This crate's own license, FSL-1.1-ALv2, isn't one to allow for dependencies.
+exceptions = [{ allow = ["FSL-1.1-ALv2"], crate = "lock-rules" }]
 
 [bans]
 # One version of every crate. Skip one only for a duplicate we can't control, with a reason.
